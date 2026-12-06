@@ -2,13 +2,17 @@
 #SBATCH --job-name=lensdet
 #SBATCH --account=ituomine
 #SBATCH --partition=gpumedium
+#SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=72
 #SBATCH --gres=gpu:gh200:1
 #SBATCH --time=4:00:00
-#SBATCH --mem=32G
 #SBATCH --output=logs/lensdet_%A_%a.out
 #SBATCH --error=logs/lensdet_%A_%a.err
+#
+# Resources follow CSC's Roihu single-GPU example (docs.csc.fi, checked 2026-12-06): gpumedium takes 1-4 GPUs on one
+# node, up to 36 h; CPUs and memory are fixed per reserved GPU (72 cores, 212 GiB), so there is no --mem line.
+# gputest (15 min) takes the same request, e.g. for a first check: slurm/submit.sh ... --partition=gputest --time=0:15:00
 #
 # One training run on CSC Roihu (1x GH200), or one task of a job array: task i trains model i / n_seeds with seed
 # i % n_seeds, through scripts/run_seeds.sh, so the run directory layout (<RESULTS>/<model>/seed_<s>/), the shared
