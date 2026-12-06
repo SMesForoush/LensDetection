@@ -8,7 +8,7 @@
 # 2. makes the project venv on top of it (--system-site-packages) with the packages the module lacks
 #    (requirements-finetune.txt: timm, h5py, astropy, ...); torch itself comes from the module,
 # 3. checks the imports and the data folders,
-# 4. writes data_checksums_roihu.csv and compares it with the laptop's list in git (datasets/data_checksums_laptop.csv).
+# 4. writes data_checksums_roihu.csv (real images only) and compares it with the laptop's list in git (datasets/data_checksums_laptop.csv).
 # Safe to run again: an existing venv is reused and only missing packages are installed.
 set -eo pipefail
 
@@ -50,9 +50,19 @@ python3 - <<'EOF'
 import json, os, sys
 from pathlib import Path
 import numpy as np
+import pandas as pd
 sys.path.insert(0, ".")
 from datasets.quality import npz_image_key, npz_metadata, npz_scalar, to_target_shape
-from datasets.sources import PRISM_LENS_CATALOG, PRISM_NONLENS_CATALOG, _find_catalog
+from datasets.sources import PRISM_GROUP_KEY, PRISM_LENS_CATALOG, PRISM_NONLENS_CATALOG, _find_catalog
+
+
+def flat_scalars(tree, prefix=""):
+    """(dotted path, value) for every scalar in nested metadata."""
+    if isinstance(tree, dict):
+        for k, v in tree.items():
+            yield from flat_scalars(v, f"{prefix}{k}.")
+    elif isinstance(tree, (int, float, str, bool)):
+        yield prefix[:-1], tree
 checks = ((os.environ["LENSDET_PRISM_LENS_DIR"], PRISM_LENS_CATALOG, ("filename_base", "base_lens_id")),
           (os.environ["LENSDET_PRISM_NONLENS_DIR"], PRISM_NONLENS_CATALOG, ("filename_base", "nonlens_mode")))
 for d, preferred, columns in checks:
@@ -71,18 +81,37 @@ for d, preferred, columns in checks:
     if meta:
         print(f"  metadata: {json.dumps(meta, default=str)[:1500]}")
     catalog = _find_catalog(Path(d), preferred, columns)
-    print(f"  catalog with {list(columns)}: {catalog or 'none in the folder or its parent'}")
+    listed = ""
+    if catalog is not None:
+        names = set(pd.read_csv(catalog, usecols=["filename_base"]).filename_base)
+        listed = " (lists this file)" if f.stem in names else " (does NOT list this file, so it is not used)"
+    print(f"  catalog with {list(columns)}: {catalog or 'none in the folder or its parent'}{listed}")
     if columns[1] == "base_lens_id":
-        base = npz_scalar(f, "base_lens_id")
-        print(f"  base_lens_id in the file: {base}")
-        if catalog is None and base is None:
-            print("  PROBLEM: no base_lens_id for the lenses (catalog or file); the PRISM split cannot group them")
+        key = PRISM_GROUP_KEY
+        base = npz_scalar(f, key)
+        print(f"  lens system id ('{key}', LENSDET_PRISM_GROUP_KEY) in the file: {base}")
+        if base is None:
+            # Metadata fields that could be the system id: values shared by several of the first lens files (the
+            # variations of one system) but not by all of them.
+            files = sorted(Path(d).glob("*.npz"))[:300]
+            values = {}
+            for g in files:
+                for path, v in flat_scalars(npz_metadata(g)):
+                    values.setdefault(path, []).append(v)
+            cands = [(p, v) for p, v in values.items() if len(v) == len(files) and 1 < len(set(v)) < len(files)]
+            print(f"  candidate system-id fields (shared by groups of files among the first {len(files)}; "
+                  f"set LENSDET_PRISM_GROUP_KEY to one):")
+            for p, v in sorted(cands, key=lambda c: len(set(c[1]))):
+                print(f"    {p}: {len(set(v))} distinct values, e.g. {v[:4]}")
+            if not cands:
+                print("    none found")
+            print("  PROBLEM: no lens system id yet; training stops until LENSDET_PRISM_GROUP_KEY names one")
 EOF
 
-echo "== checksums (a few minutes)"
-python3 scripts/data_checksums.py --output data_checksums_roihu.csv
+echo "== checksums of the real images (a few minutes)"
+# PRISM is left out: its .npz folders are not the laptop's .npy copy, and hashing ~36,000 large files takes hours.
+python3 scripts/data_checksums.py --output data_checksums_roihu.csv --sets real manifest
 echo "== compare the real images with the laptop's list (datasets/data_checksums_laptop.csv, in git)"
-# PRISM is left out: Roihu uses the .npz folders, the laptop list has the older .npy copy.
 if python3 scripts/data_checksums.py --compare datasets/data_checksums_laptop.csv data_checksums_roihu.csv --sets real manifest; then
   echo "data: real images identical to the laptop copies"
 else

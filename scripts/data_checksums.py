@@ -11,8 +11,8 @@ what identifies the file independently of where it lives: the PRISM file name, o
 Paths default to the same places as the pipelines (datasets/sources.py, including the LENSDET_* environment variables).
 
 --compare prints files that are missing on either side or differ in content, and exits 1 if there are any.
---sets limits the comparison to some sets (prism, real, manifest), e.g. `--sets real manifest` on Roihu, whose PRISM
-data (the .npz folders) are not the laptop's .npy copy.
+--sets limits the list, or the comparison, to some sets (prism, real, manifest), e.g. `--sets real manifest` on Roihu,
+whose PRISM data (the .npz folders, ~36,000 large files) are not the laptop's .npy copy.
 """
 import argparse
 import csv
@@ -37,13 +37,18 @@ def sha256(path, chunk=1 << 20):
 
 
 def rows(args):
-    prism = [Path(s.path) for s in prism_samples_from_args(args)]
-    prism += [Path(d) / c for d in prism_data_dirs(args) for c in PRISM_CATALOGS if (Path(d) / c).is_file()]
-    real = real_samples(args.real_manifest, args.cosmos_root, real_dirs(args))
-    ids = [r["id"] for r in csv.DictReader(open(args.real_manifest))]
-    items = [("prism", p.name, p) for p in prism]
-    items += [("real", f"{s.source}/{i}", Path(s.path)) for s, i in zip(real, ids)]
-    items.append(("manifest", Path(args.real_manifest).name, Path(args.real_manifest)))
+    sets = set(args.sets or ("prism", "real", "manifest"))
+    items = []
+    if "prism" in sets:
+        prism = [Path(s.path) for s in prism_samples_from_args(args, need_groups=False)]  # file list only
+        prism += [Path(d) / c for d in prism_data_dirs(args) for c in PRISM_CATALOGS if (Path(d) / c).is_file()]
+        items += [("prism", p.name, p) for p in prism]
+    if "real" in sets:
+        real = real_samples(args.real_manifest, args.cosmos_root, real_dirs(args))
+        ids = [r["id"] for r in csv.DictReader(open(args.real_manifest))]
+        items += [("real", f"{s.source}/{i}", Path(s.path)) for s, i in zip(real, ids)]
+    if "manifest" in sets:
+        items.append(("manifest", Path(args.real_manifest).name, Path(args.real_manifest)))
     for n, (group, key, path) in enumerate(items, 1):
         if n % 500 == 0:
             print(f"  {n}/{len(items)} files", file=sys.stderr)
@@ -69,7 +74,7 @@ def main(argv=None):
     p.add_argument("--output", help="CSV to write the checksum list to")
     p.add_argument("--compare", nargs=2, metavar=("A", "B"), help="Compare two checksum lists instead")
     p.add_argument("--sets", nargs="+", choices=("prism", "real", "manifest"),
-                   help="With --compare: compare only these sets (default: all)")
+                   help="List (--output) or compare (--compare) only these sets (default: all)")
     p.add_argument("--prism_dir", default=PRISM_DIR, help="PRISM directory (default as in the pipelines)")
     p.add_argument("--prism_lens_dir", default=PRISM_LENS_DIR, help="PRISM lens folder (default as in the pipelines)")
     p.add_argument("--prism_nonlens_dir", default=PRISM_NONLENS_DIR,

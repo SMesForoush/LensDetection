@@ -26,8 +26,9 @@ Split:
     PRISM  70/15/15, grouped and stratified (simulations have no sky position). The 25 variations of one simulated
            lens system share a `base_lens_id`; they always land in the same split, so no test lens is a re-render of a
            training lens. The id comes from a lens catalog (a CSV with `filename_base` and `base_lens_id` columns,
-           cosmos_lens_training_catalog.csv preferred) in the lens folder or its parent, or else from `base_lens_id`
-           in each lens's .npz file (an array, or a key of its JSON metadata). Non-lenses are independent draws, split 70/15/15 within each
+           cosmos_lens_training_catalog.csv preferred) in the lens folder or its parent, if it lists the files, or else
+           from --prism_group_key (default base_lens_id) in each lens's .npz file (an array, or a key of its JSON
+           metadata). Non-lenses are independent draws, split 70/15/15 within each
            `nonlens_mode` (central galaxy / pair / group) when a non-lens catalog (cosmos_nonlens_training_catalog.csv,
            same places) gives it. The split depends only on --split_seed, so runs with different training seeds see
            the same split.
@@ -49,6 +50,7 @@ the runners save it as data_quality_report.json.
 """
 import os
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -76,6 +78,8 @@ PRISM_LENS_DIR = os.environ.get("LENSDET_PRISM_LENS_DIR") or None  # unset on th
 PRISM_NONLENS_DIR = os.environ.get("LENSDET_PRISM_NONLENS_DIR") or None
 PRISM_LENS_CATALOG = "cosmos_lens_training_catalog.csv"
 PRISM_NONLENS_CATALOG = "cosmos_nonlens_training_catalog.csv"
+# Key of a PRISM .npz file's metadata (or array) holding the id of the simulated lens system, when no catalog lists it
+PRISM_GROUP_KEY = os.environ.get("LENSDET_PRISM_GROUP_KEY") or "base_lens_id"
 REAL_MANIFEST = Path(__file__).resolve().parent / "cosmos_real_manifest.csv"
 REAL_SOURCES = ("real_lens_confident", "real_lens_calibration", "lookalike", "real_nonlens")
 DIR_ARG = {"real_lens_confident": "real_lens_dir", "real_lens_calibration": "real_lens_dir",
@@ -127,6 +131,10 @@ def add_data_arguments(parser):
                         help="Folder of the PRISM lenses (*.npz or *.npy, all label 1), with --prism_nonlens_dir "
                              "instead of --prism_dir (default: $LENSDET_PRISM_LENS_DIR; on Roihu "
                              f"{ROIHU_PRISM_LENS_DIR})")
+    parser.add_argument("--prism_group_key", default=PRISM_GROUP_KEY,
+                        help="Metadata key (or array name) in the PRISM lens .npz files that holds the simulated lens "
+                             "system's id, so its variations stay in one split; 'a.b' for a nested key (default: "
+                             "$LENSDET_PRISM_GROUP_KEY, else base_lens_id). Used when no catalog lists the files")
     parser.add_argument("--prism_nonlens_dir", default=PRISM_NONLENS_DIR,
                         help="Folder of the PRISM non-lenses (*.npz or *.npy, all label 0), with --prism_lens_dir "
                              "(default: $LENSDET_PRISM_NONLENS_DIR; on Roihu "
@@ -200,13 +208,15 @@ def real_samples(manifest, cosmos_root, dirs=None, logger=None):
     return [Sample(p, int(y), s, int(r), str(n)) for p, y, s, r, n in zip(paths, T.label, T.source, T.region, T.near_regions)]
 
 
-def prism_samples_from_args(args):
-    """PRISM samples from --prism_lens_dir + --prism_nonlens_dir when both are set, else from --prism_dir."""
+def prism_samples_from_args(args, need_groups=True):
+    """PRISM samples from --prism_lens_dir + --prism_nonlens_dir when both are set, else from --prism_dir.
+    need_groups=False skips looking up each lens's base system (for file lists, e.g. checksums, not for splitting)."""
     lens_dir, nonlens_dir = getattr(args, "prism_lens_dir", None), getattr(args, "prism_nonlens_dir", None)
     if bool(lens_dir) != bool(nonlens_dir):
         raise ValueError("Give both --prism_lens_dir and --prism_nonlens_dir, or neither (then --prism_dir is used)")
     if lens_dir:
-        return prism_folder_samples(lens_dir, nonlens_dir)
+        return prism_folder_samples(lens_dir, nonlens_dir, getattr(args, "prism_group_key", None) or PRISM_GROUP_KEY,
+                                    need_groups)
     return prism_samples(args.prism_dir)
 
 
@@ -241,34 +251,49 @@ def _cutout_files(folder, source):
     return files
 
 
-def prism_folder_samples(lens_dir, nonlens_dir):
+def prism_folder_samples(lens_dir, nonlens_dir, group_key=PRISM_GROUP_KEY, need_groups=True):
     """PRISM lenses and non-lenses from two folders, every .npz (or, if none, .npy) file in each.
 
-    A lens's base system comes from a lens catalog (filename_base -> base_lens_id) in the lens folder or its parent,
-    or else from `base_lens_id` in its .npz file (an array, or a key of its metadata); a lens with neither is an error, because the split could then
-    put re-renders of one system in both training and test. The non-lens stratum (nonlens_mode) comes from a non-lens
-    catalog in the same places, if there is one."""
+    A lens's base system comes from a lens catalog (filename_base -> base_lens_id) in the lens folder or its parent
+    that lists the lens files, or else from `group_key` in its .npz file: an array of that name, or that key of its
+    JSON metadata (`a.b` for a nested key; a plain name is found at any depth). A lens with neither is an error,
+    because the split could then put re-renders of one system in both training and test. The non-lens stratum
+    (nonlens_mode) comes from a non-lens catalog in the same places, if there is one.
+    need_groups=False lists the files without looking up base systems (every lens is then its own group)."""
     lens_dir, nonlens_dir = Path(lens_dir), Path(nonlens_dir)
     for d in (lens_dir, nonlens_dir):
         if not d.is_dir():
             raise FileNotFoundError(f"PRISM directory {d} not found")
-    lens_cat = _find_catalog(lens_dir, PRISM_LENS_CATALOG, ("filename_base", "base_lens_id"))
-    base_of = dict(pd.read_csv(lens_cat, usecols=["filename_base", "base_lens_id"]).itertuples(index=False)) if lens_cat else {}
+    lens_files = _cutout_files(lens_dir, "prism_lens")
+    nonlens_files = _cutout_files(nonlens_dir, "prism_nonlens")
+    base_of, note = {}, f"no lens catalog in {lens_dir} or its parent"
+    if need_groups:
+        lens_cat = _find_catalog(lens_dir, PRISM_LENS_CATALOG, ("filename_base", "base_lens_id"))
+        if lens_cat:
+            cat = dict(pd.read_csv(lens_cat, usecols=["filename_base", "base_lens_id"]).itertuples(index=False))
+            if any(f.stem in cat for f in lens_files):
+                base_of = {k: v for k, v in cat.items() if pd.notna(v)}
+            else:  # e.g. the older .npy catalog (cosmos_lens_000000, ...) next to the new .npz folder
+                note = f"{lens_cat} lists none of these files (it has e.g. {next(iter(cat), '-')})"
+        missing = [f for f in lens_files if f.stem not in base_of and f.suffix == ".npz"]
+        if missing:
+            with ThreadPoolExecutor(min(16, os.cpu_count() or 1)) as pool:
+                base_of.update(zip((f.stem for f in missing), pool.map(lambda f: npz_scalar(f, group_key), missing)))
     nonlens_cat = _find_catalog(nonlens_dir, PRISM_NONLENS_CATALOG, ("filename_base", "nonlens_mode"))
     mode_of = dict(pd.read_csv(nonlens_cat, usecols=["filename_base", "nonlens_mode"]).itertuples(index=False)) if nonlens_cat else {}
     out = []
-    for f in _cutout_files(lens_dir, "prism_lens"):
+    for f in lens_files:
+        if not need_groups:
+            out.append(Sample(str(f), 1, "prism_lens", -1, "", f.stem, "lens"))
+            continue
         base = base_of.get(f.stem)
-        if base is not None and pd.isna(base):
-            base = None
-        if base is None and f.suffix == ".npz":
-            base = npz_scalar(f, "base_lens_id")
         if base is None:
-            where = f"not in {lens_cat}" if lens_cat else f"no lens catalog in {lens_dir} or its parent"
-            raise ValueError(f"{f.name}: base lens system unknown ({where}, and no base_lens_id in the file or its metadata); "
-                             f"without it variations of one system could land in different splits")
-        out.append(Sample(str(f), 1, "prism_lens", -1, "", f"base{int(base)}", "lens"))
-    for f in _cutout_files(nonlens_dir, "prism_nonlens"):
+            raise ValueError(f"{f.name}: base lens system unknown ({note}, and no '{group_key}' in the file or its "
+                             f"metadata). Set --prism_group_key / LENSDET_PRISM_GROUP_KEY to the metadata key that "
+                             f"holds the simulated system's id (slurm/setup_roihu.sh lists candidates); without it, "
+                             f"variations of one system could land in different splits")
+        out.append(Sample(str(f), 1, "prism_lens", -1, "", f"base{base}", "lens"))
+    for f in nonlens_files:
         out.append(Sample(str(f), 0, "prism_nonlens", -1, "", f.stem, f"nonlens_{mode_of.get(f.stem, 'all')}"))
     return out
 

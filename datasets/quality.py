@@ -103,12 +103,20 @@ def _find_key(tree, key):
 
 def npz_scalar(path, key):
     """A scalar stored with the image in an .npz file (e.g. base_lens_id): an array of that name, else that key in the
-    file's metadata (at any depth, if it has one value there). None if neither has it."""
+    file's metadata: 'a.b' is a nested path, a plain name is found at any depth if it has one value there. None if
+    neither has it."""
     with np.load(path) as npz:
         if key in npz.files:
             value = npz[key]
             return value.item() if value.size == 1 else None
-    hits = {repr(h): h for h in _find_key(npz_metadata(path), key) if isinstance(h, (int, float, str))}
+    meta = npz_metadata(path)
+    if "." in key:  # a path into nested metadata, e.g. lens.system_id
+        for part in key.split("."):
+            meta = meta.get(part) if isinstance(meta, dict) else None
+        hits = [meta] if meta is not None else []
+    else:
+        hits = _find_key(meta, key)
+    hits = {repr(h): h for h in hits if isinstance(h, (int, float, str))}
     return next(iter(hits.values())) if len(hits) == 1 else None
 
 
