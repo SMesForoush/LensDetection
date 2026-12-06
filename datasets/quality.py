@@ -29,9 +29,11 @@ FALLBACK_CACHE_DIR = Path.home() / ".cache" / "lensdetection" / "file_qc"
 N_WORKERS = min(8, os.cpu_count() or 1)
 
 
-# Array names tried, in order, for the image in an .npz cutout (PRISM's unified_npz files). LENSDET_NPZ_KEY names it
-# outright. Without a match, the one 3-D array with a 4-band axis is taken.
-NPZ_IMAGE_KEYS = ("image", "images", "img", "cutout", "data", "x", "stack", "arr_0")
+# Array names tried, in order, for the image in an .npz cutout. PRISM's unified_npz files hold several 4-band images
+# (image_final, image_final_clean, image_lens_only, ...); image_final is the observed one, with noise, lens, sources and
+# field galaxies, so it is the one a detector sees. LENSDET_NPZ_KEY names another outright. Without a match, the one 3-D
+# array with a 4-band axis is taken.
+NPZ_IMAGE_KEYS = ("image_final", "image", "images", "img", "cutout", "data", "x", "stack", "arr_0")
 _npz_key_of = {}  # tuple of an .npz file's array names -> the image's name, so the choice is made once per layout
 
 
@@ -65,13 +67,49 @@ def load_array(path):
     return np.load(path, mmap_mode="r")
 
 
-def npz_scalar(path, key):
-    """A scalar stored next to the image in an .npz file (e.g. base_lens_id), or None if the file has no such array."""
+def npz_metadata(path):
+    """The `metadata` entry of an .npz file (PRISM stores a JSON string there) as a dict; {} if absent or unreadable."""
     with np.load(path) as npz:
-        if key not in npz.files:
-            return None
-        value = npz[key]
-    return value.item() if value.size == 1 else None
+        if "metadata" not in npz.files:
+            return {}
+        raw = npz["metadata"]
+    raw = raw.item() if raw.size == 1 else None
+    if isinstance(raw, bytes):
+        raw = raw.decode()
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str):
+        return {}
+    try:
+        meta = json.loads(raw)
+    except ValueError:
+        import ast
+        try:
+            meta = ast.literal_eval(raw)
+        except (ValueError, SyntaxError):
+            return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _find_key(tree, key):
+    """Every value stored under `key` anywhere in nested dicts/lists."""
+    if isinstance(tree, dict):
+        hits = [tree[key]] if key in tree else []
+        return hits + [h for k, v in tree.items() if k != key for h in _find_key(v, key)]
+    if isinstance(tree, list):
+        return [h for v in tree for h in _find_key(v, key)]
+    return []
+
+
+def npz_scalar(path, key):
+    """A scalar stored with the image in an .npz file (e.g. base_lens_id): an array of that name, else that key in the
+    file's metadata (at any depth, if it has one value there). None if neither has it."""
+    with np.load(path) as npz:
+        if key in npz.files:
+            value = npz[key]
+            return value.item() if value.size == 1 else None
+    hits = {repr(h): h for h in _find_key(npz_metadata(path), key) if isinstance(h, (int, float, str))}
+    return next(iter(hits.values())) if len(hits) == 1 else None
 
 
 def to_target_shape(data, target_shape=TARGET_SHAPE):

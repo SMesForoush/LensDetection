@@ -26,8 +26,8 @@ Split:
     PRISM  70/15/15, grouped and stratified (simulations have no sky position). The 25 variations of one simulated
            lens system share a `base_lens_id`; they always land in the same split, so no test lens is a re-render of a
            training lens. The id comes from a lens catalog (a CSV with `filename_base` and `base_lens_id` columns,
-           cosmos_lens_training_catalog.csv preferred) in the lens folder or its parent, or else from a `base_lens_id`
-           array in each lens's .npz file. Non-lenses are independent draws, split 70/15/15 within each
+           cosmos_lens_training_catalog.csv preferred) in the lens folder or its parent, or else from `base_lens_id`
+           in each lens's .npz file (an array, or a key of its JSON metadata). Non-lenses are independent draws, split 70/15/15 within each
            `nonlens_mode` (central galaxy / pair / group) when a non-lens catalog (cosmos_nonlens_training_catalog.csv,
            same places) gives it. The split depends only on --split_seed, so runs with different training seeds see
            the same split.
@@ -245,7 +245,7 @@ def prism_folder_samples(lens_dir, nonlens_dir):
     """PRISM lenses and non-lenses from two folders, every .npz (or, if none, .npy) file in each.
 
     A lens's base system comes from a lens catalog (filename_base -> base_lens_id) in the lens folder or its parent,
-    or else from a `base_lens_id` array in its .npz file; a lens with neither is an error, because the split could then
+    or else from `base_lens_id` in its .npz file (an array, or a key of its metadata); a lens with neither is an error, because the split could then
     put re-renders of one system in both training and test. The non-lens stratum (nonlens_mode) comes from a non-lens
     catalog in the same places, if there is one."""
     lens_dir, nonlens_dir = Path(lens_dir), Path(nonlens_dir)
@@ -265,7 +265,7 @@ def prism_folder_samples(lens_dir, nonlens_dir):
             base = npz_scalar(f, "base_lens_id")
         if base is None:
             where = f"not in {lens_cat}" if lens_cat else f"no lens catalog in {lens_dir} or its parent"
-            raise ValueError(f"{f.name}: base lens system unknown ({where}, and no base_lens_id array in the file); "
+            raise ValueError(f"{f.name}: base lens system unknown ({where}, and no base_lens_id in the file or its metadata); "
                              f"without it variations of one system could land in different splits")
         out.append(Sample(str(f), 1, "prism_lens", -1, "", f"base{int(base)}", "lens"))
     for f in _cutout_files(nonlens_dir, "prism_nonlens"):

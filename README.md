@@ -100,9 +100,10 @@ On Roihu the PRISM data are two folders of `.npz` files instead, which take prec
 `--prism_lens_dir` (every file label 1; `/scratch/ituomine/COSMOS-WEB-LENS/prism_jwst_cosmosweb_v5/unified_npz`) and
 `--prism_nonlens_dir` (every file label 0; `/scratch/ituomine/COSMOS-WEB-LENS/prism_jwst_nonlens_8k_400px/unified_npz`),
 set by `slurm/roihu_env.sh` as `LENSDET_PRISM_LENS_DIR` / `LENSDET_PRISM_NONLENS_DIR`. Each lens's `base_lens_id`
-comes from a lens catalog (CSV with `filename_base`, `base_lens_id`) in the lens folder or its parent, or else from a
-`base_lens_id` array in the `.npz`; a lens with neither stops the run. The image is the array named `image` (or `img`,
-`cutout`, `data`, ...; else the only 3-D array with 4 bands; `LENSDET_NPZ_KEY` names it outright), and cutouts larger
+comes from a lens catalog (CSV with `filename_base`, `base_lens_id`) in the lens folder or its parent, or else from
+`base_lens_id` in the `.npz` (an array, or a key of its JSON `metadata`); a lens with neither stops the run. The image
+is `image_final` (the observed image: noise, lens, sources and field; else `image`, `img`, ..., or the only 3-D array
+with 4 bands; `LENSDET_NPZ_KEY` names another outright), and cutouts larger
 than 300 × 300 (the 400-pixel non-lenses) are centre-cropped. `slurm/setup_roihu.sh` prints each folder's arrays and
 the one picked.
 
