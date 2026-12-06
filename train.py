@@ -13,8 +13,8 @@ Key Features:
 - Input --input_preset thesis (default): the shared thesis transform of every architecture, 4 bands at 300x300 with a
   per-band 0.5-99.5 percentile asinh stretch (datasets/transforms.py::THESIS_TRANSFORM). --input_preset native feeds
   the raw MJy/sr pixel values, as the earlier pilot runs did
-- Data mode --train_data prism (default) | real | both (datasets/sources.py): PRISM split 70/15/15 grouped by
-  base lens system, real data split by sky region
+- Data mode --train_data mirage (default) | prism | real | real+mirage | both (datasets/sources.py): MIRAGE and
+  real data split by sky region, PRISM split 70/15/15 grouped by base lens system
 - Recall-focused: optimized for maximizing lens detection (high recall)
 - Comprehensive metrics: recall, precision, F1, F2, specificity, NPV
 - Early stopping: based on validation F2-score with min specificity constraint to prevent overfitting
@@ -50,8 +50,11 @@ Quality Assurance:
 - Enables reproducibility and validation of data preprocessing
 
 Usage on the laptop (where every run happens; Roihu is not used; the data paths default to the laptop copies, see
-datasets/sources.py), PRISM simulations only (the default):
-python train.py --output_dir results/lensnet_prism --gpu
+datasets/sources.py), MIRAGE simulations only (the default; images from scripts/build_mirage_images.py):
+python train.py --output_dir results/lensnet_mirage --gpu
+
+PRISM simulations only (the earlier default, kept for comparisons):
+python train.py --train_data prism --output_dir results/lensnet_prism --gpu
 
 Real COWLS lenses, look-alikes and hand-checked non-lenses, split by sky region:
 python train.py --train_data real --output_dir ... --gpu

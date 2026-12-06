@@ -19,6 +19,10 @@ Writes, next to the checkpoint unless --output_dir is given:
     Every block with both classes has `prevalence` (lens fraction) and `pr_auc_random` (= prevalence, the PR-AUC of a
     random classifier) next to its PR-AUC, and `ci95`: stratified bootstrap 95 % intervals for recall, specificity,
     FPR, precision, F1, ROC-AUC and PR-AUC (settings under the top-level `bootstrap` key).
+        held_out_region    (models trained on MIRAGE or real data) the same blocks over the real images of the run's
+                           --test_region only. MIRAGE hosts are real DR1 pool galaxies (some are look-alikes of this
+                           set) taken from the training regions, so for a MIRAGE model only this block is a fully
+                           external evaluation; `overall` also holds non-lenses whose pixels it trained on.
     real_roc_curve.csv, real_pr_curve.csv  ROC and PR curve points over all real images (pipelines/common.py::save_curves)
 """
 import argparse
@@ -34,7 +38,8 @@ import torch.nn as nn
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from datasets.quality import dropped_counts, save_report  # noqa: E402
-from datasets.sources import REAL_SOURCES, add_real_data_arguments, all_real_samples  # noqa: E402
+from datasets.sources import (MODE_DATA, REAL_SOURCES, add_real_data_arguments, all_real_samples,  # noqa: E402
+                              uses_mirage, uses_real)
 from pipelines.common import (BOOTSTRAP_SAMPLES, binary_metrics, bootstrap_ci, bootstrap_settings,  # noqa: E402
                               format_ci, make_loader, predict, save_curves, save_predictions, select_device)
 from pipelines.load import frozen_threshold, load_from_checkpoint, read_checkpoint  # noqa: E402
@@ -137,9 +142,17 @@ def main(argv=None):
                 f"trained with --train_data {train_data}")
     logger.info(f"Frozen threshold {threshold:.4f} ({rule}), read from {threshold_from}")
     logger.info(f"Input transform: {transform.config()}")
-    if train_data != "prism":
+    if train_data not in MODE_DATA:
+        raise ValueError(f"Unknown --train_data '{train_data}' in the checkpoint")
+    test_region = train_args.get("test_region", 0)
+    region_split = uses_real(train_data) or uses_mirage(train_data)
+    if uses_real(train_data):
         logger.warning(f"This model was trained with --train_data {train_data}: real images were in its training, "
-                       f"validation and test splits, so this is NOT an external evaluation")
+                       f"validation and test splits, so this is NOT an external evaluation (held_out_region = its "
+                       f"real test region {test_region})")
+    elif uses_mirage(train_data):
+        logger.warning(f"This model was trained on MIRAGE, whose hosts are real pool galaxies of the training regions: "
+                       f"only `held_out_region` (the real images of test region {test_region}) is fully external")
 
     samples, quality_report = all_real_samples(args, logger)  # corrupted files dropped (datasets/quality.py)
     logger.info(f"Data quality report saved to {save_report(quality_report, output_dir, "real_data_quality_report.json")}")
@@ -157,7 +170,7 @@ def main(argv=None):
     results = {
         "checkpoint": str(ckpt_path), "model_name": ckpt["model_name"], "epoch": ckpt.get("epoch"),
         "train_data": train_data, "split_seed": train_args.get("split_seed"), "seed": train_args.get("seed"),
-        "external_evaluation": train_data == "prism",
+        "external_evaluation": train_data == "prism",  # for MIRAGE: held_out_region only
         "threshold": threshold, "threshold_rule": rule, "threshold_read_from": threshold_from,
         "transform": transform.config(), "real_manifest": str(args.real_manifest),
         "counts": {"n": len(samples), "lenses": int(sum(labels)), "nonlenses": len(labels) - int(sum(labels)),
@@ -167,6 +180,14 @@ def main(argv=None):
         "bootstrap": bootstrap_settings(),
         **real_metrics(y_true, y_score, sources, threshold),
     }
+    if region_split:
+        held = np.array([s.region == test_region for s in samples])
+        held_sources = np.asarray(sources)[held]
+        results["held_out_region"] = {
+            "region": test_region, "external": not uses_real(train_data),
+            "counts": {"n": int(held.sum()), "lenses": int(y_true[held].sum()),
+                       "sources": {s: int(np.sum(held_sources == s)) for s in REAL_SOURCES}},
+            **real_metrics(y_true[held], y_score[held], held_sources, threshold)}
     with open(output_dir / "real_results.json", "w") as f:
         json.dump(results, f, indent=2)
     save_predictions(output_dir / "real_predictions.csv", paths, sources, y_true, y_score, threshold)
@@ -188,6 +209,13 @@ def main(argv=None):
     for tier, m in results["per_tier"].items():
         logger.info(f"  tier {tier:11s}: recall {m['recall']:.4f}, precision {m['precision']:.4f}, "
                     f"ROC-AUC {m['roc_auc']:.4f}, PR-AUC {m['pr_auc']:.4f} (random {m['pr_auc_random']:.4f})")
+    if "held_out_region" in results:
+        h = results["held_out_region"]
+        o = h["overall"]
+        logger.info(f"HELD-OUT REGION {h['region']} ({o['n']} images, {o['lenses']} lenses"
+                    f"{', external' if h['external'] else ', the real test split'}):")
+        for key in ("recall", "specificity", "fpr", "precision", "roc_auc", "pr_auc", "pr_auc_random"):
+            logger.info(f"  {key:14s}: {o[key]:.4f}{format_ci(o['ci95'], key)}")
     logger.info("=" * 80)
     logger.info(f"Wrote {output_dir / 'real_results.json'}, {output_dir / 'real_predictions.csv'} and the "
                 f"real_roc_curve.csv / real_pr_curve.csv curve points")

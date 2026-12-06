@@ -1,7 +1,7 @@
 """Shared training machinery for every lens-finder pipeline (LensNet, DeepLens, EfficientNet-B0, TEGLIE, GraViT).
 
-- same data sources and split (datasets/sources.py): --train_data prism (default) | real | both; PRISM 70/15/15
-  grouped by base lens system, real images by sky region
+- same data sources and split (datasets/sources.py): --train_data mirage (default) | prism | real | real+mirage |
+  both; MIRAGE and real images by sky region, PRISM 70/15/15 grouped by base lens system
 - LensDatasetMemoryEfficient (inpainting + outlier clipping) as the base dataset
 - one training recipe for every from-scratch run (C13 in TODO.md, the `thesis` recipe = the build_arg_parser
   defaults): cross-entropy without class weights or label smoothing, AdamW (lr 1e-3, weight decay 1e-4), 1 epoch of
@@ -78,7 +78,7 @@ def build_arg_parser(description):
     t.add_argument("--warmup_epochs", type=int, default=1, help="Linear LR warm-up before cosine decay")
     t.add_argument("--min_lr_ratio", type=float, default=0.01, help="Final LR as a fraction of the initial LR")
     t.add_argument("--class_weighting", choices=["none", "balanced"], default="none",
-                   help="none: plain cross-entropy (PRISM is 1:1). balanced: weight each class by "
+                   help="none: plain cross-entropy (PRISM is 1:1; MIRAGE has more non-lenses). balanced: weight each class by "
                         "n / (2 * n_class) in the training split")
     t.add_argument("--label_smoothing", type=float, default=0.0)
     t.add_argument("--lens_weight_multiplier", type=float, default=1.0,

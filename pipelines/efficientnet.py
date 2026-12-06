@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Train EfficientNet-B0 (Tan & Le 2019) from random initialisation.
 
-    python -m pipelines.efficientnet --output_dir ... --gpu [--no-augment --train_data prism|real|both --prism_dir ...]
+    python -m pipelines.efficientnet --output_dir ... --gpu [--no-augment --train_data mirage|prism|real|real+mirage|both --mirage_dir ... --prism_dir ...]
 
 The model is timm's `efficientnet_b0` with a 4-channel stem and a 2-logit head (4,010,398 parameters), built with
 pretrained=False: there are no ImageNet weights, so the thesis comparison is between architectures trained from

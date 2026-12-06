@@ -35,6 +35,10 @@ export LENSDET_PRISM_NONLENS_DIR="${LENSDET_PRISM_NONLENS_DIR-$LENSDET_PROJECT_D
 # that reuse one lens galaxy stay together and no test lens shows a galaxy the model was trained on.
 # slurm/setup_roihu.sh prints how many groups this gives.
 export LENSDET_PRISM_GROUP_KEY="${LENSDET_PRISM_GROUP_KEY:-tng_lens.halo_id}"
+# MIRAGE images in the pipelines' layout, made once by scripts/build_mirage_images.py --out "$LENSDET_MIRAGE_DIR"
+# (outside mock-lens-modeling, whose datasets are frozen; ready-made v1.1 images are symlinked, not copied)
+export LENSDET_MIRAGE_DIR="${LENSDET_MIRAGE_DIR:-$LENSDET_PROJECT_DIR/lensdet_mirage/mirage_v1_1}"
+export LENSDET_MIRAGE_ROOT="${LENSDET_MIRAGE_ROOT:-$LENSDET_PROJECT_DIR/mock-lens-modeling}"  # where MIRAGE is built from
 export LENSDET_COSMOS_ROOT="${LENSDET_COSMOS_ROOT:-$LENSDET_PROJECT_DIR/mock-lens-modeling}"  # all four real sources
 export PYTHON="${PYTHON:-python3}"          # the interpreter scripts/run_seeds.sh uses
 export HF_HUB_OFFLINE=1                     # compute nodes have no internet; weights come from weights/
