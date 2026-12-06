@@ -6,9 +6,12 @@ scripts/build_real_manifest.py from the mock-lens-modeling sample lists):
     real_lens_calibration  COWLS S03-S06 lenses                              label 1
     lookalike              non-lenses that resemble the COWLS lenses         label 0
     real_nonlens           hand-checked non-lenses                           label 0
-PRISM simulations (under --prism_dir):
-    prism_lens             <prism_dir>/cosmos_lens_*.npy                     label 1
-    prism_nonlens          <prism_dir>/cosmos_nonlens_*.npy                  label 0
+PRISM simulations, either in two folders (--prism_lens_dir and --prism_nonlens_dir, used on Roihu) or in one
+(--prism_dir, the laptop's copy):
+    prism_lens             <prism_lens_dir>/*.npz or *.npy                   label 1
+                           (one folder: <prism_dir>/cosmos_lens_*.npy)
+    prism_nonlens          <prism_nonlens_dir>/*.npz or *.npy                label 0
+                           (one folder: <prism_dir>/cosmos_nonlens_*.npy)
 
 Which sources train, validate and test a model is set by --train_data:
     prism  (default) PRISM only. The real manifest is not read at all; real images are kept for the external
@@ -21,18 +24,24 @@ Split:
            the other three regions -> training. A training-region object within 13" of the validation or test region
            (`near_regions`) is dropped, so no training cutout shares pixels with a validation or test cutout.
     PRISM  70/15/15, grouped and stratified (simulations have no sky position). The 25 variations of one simulated
-           lens system share a `base_lens_id` in <prism_dir>/cosmos_lens_training_catalog.csv; they always land in the
-           same split, so no test lens is a re-render of a training lens. Non-lenses are independent draws, split
-           70/15/15 within each `nonlens_mode` (central galaxy / pair / group). The split depends only on --split_seed,
-           so runs with different training seeds see the same split.
+           lens system share a `base_lens_id`; they always land in the same split, so no test lens is a re-render of a
+           training lens. The id comes from a lens catalog (a CSV with `filename_base` and `base_lens_id` columns,
+           cosmos_lens_training_catalog.csv preferred) in the lens folder or its parent, or else from a `base_lens_id`
+           array in each lens's .npz file. Non-lenses are independent draws, split 70/15/15 within each
+           `nonlens_mode` (central galaxy / pair / group) when a non-lens catalog (cosmos_nonlens_training_catalog.csv,
+           same places) gives it. The split depends only on --split_seed, so runs with different training seeds see
+           the same split.
 
 Real files are found under --cosmos_root (the manifest's `file` column), or by file name in --real_lens_dir /
---lookalike_dir / --real_nonlens_dir when those are given. A PRISM directory may hold its .npy files directly or in
-an `npy/` subdirectory.
+--lookalike_dir / --real_nonlens_dir when those are given. A single PRISM directory may hold its .npy files directly or
+in an `npy/` subdirectory. Which array of an .npz file is the image is decided in datasets/quality.py (load_array);
+cutouts larger than 300 x 300 pixels (e.g. the 400-pixel non-lenses) are centre-cropped to 300 x 300.
 
 The default locations are the laptop's. On another machine (CSC Roihu), set them once in the environment instead of
-passing path arguments to every script: LENSDET_PRISM_DIR, LENSDET_COSMOS_ROOT and, if the COWLS lenses are not under
-the cosmos root, LENSDET_REAL_LENS_DIR (slurm/roihu_env.sh does this). Command-line arguments still win.
+passing path arguments to every script: LENSDET_PRISM_LENS_DIR and LENSDET_PRISM_NONLENS_DIR (or LENSDET_PRISM_DIR),
+LENSDET_COSMOS_ROOT and, if the COWLS lenses are not under the cosmos root, LENSDET_REAL_LENS_DIR
+(slurm/roihu_env.sh does this). Command-line arguments still win; the two PRISM folders, when set, take precedence over
+--prism_dir (pass --prism_lens_dir "" --prism_nonlens_dir "" to use --prism_dir instead).
 
 Corrupted files (unreadable, wrong shape, > 50 % NaN/inf pixels, or all zero) are dropped before splitting and
 subsampling, see datasets/quality.py. `collect_from_args` and `all_real_samples` return the drop report with the samples;
@@ -45,7 +54,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from datasets.quality import drop_corrupted
+from datasets.quality import drop_corrupted, npz_scalar
 
 # Default data locations: the laptop's, unless the environment names others (LENSDET_*, e.g. on Roihu via
 # slurm/roihu_env.sh). The laptop paths are anchored at the home directory, not this file, so git worktrees of the repo
@@ -56,11 +65,17 @@ LAPTOP_REAL_LENS_DIR = str(LAPTOP_REPO / "mock-lens-modeling" / "real_cowls_lens
 LAPTOP_PRISM_DIR = str(Path.home() / "aalto" / "thesis" / "prism" / "out" / "prism")
 ROIHU_COSMOS_ROOT = "/scratch/ituomine/COSMOS-WEB-LENS/mock-lens-modeling"  # the manifest's layout, all four sources
 ROIHU_PRISM_DIR = "/scratch/ituomine/COSMOS-WEB-LENS/prism_jwst_cosmosweb_v5"
+ROIHU_PRISM_LENS_DIR = f"{ROIHU_PRISM_DIR}/unified_npz"  # PRISM lenses, .npz
+ROIHU_PRISM_NONLENS_DIR = "/scratch/ituomine/COSMOS-WEB-LENS/prism_jwst_nonlens_8k_400px/unified_npz"  # non-lenses, .npz
 _ENV_COSMOS_ROOT = os.environ.get("LENSDET_COSMOS_ROOT")
 COSMOS_ROOT = _ENV_COSMOS_ROOT or LAPTOP_COSMOS_ROOT
 # Lenses come from their own folder on the laptop; a cosmos root from the environment holds them itself.
 REAL_LENS_DIR = os.environ.get("LENSDET_REAL_LENS_DIR") or (None if _ENV_COSMOS_ROOT else LAPTOP_REAL_LENS_DIR)
 PRISM_DIR = os.environ.get("LENSDET_PRISM_DIR") or LAPTOP_PRISM_DIR
+PRISM_LENS_DIR = os.environ.get("LENSDET_PRISM_LENS_DIR") or None  # unset on the laptop: --prism_dir is used
+PRISM_NONLENS_DIR = os.environ.get("LENSDET_PRISM_NONLENS_DIR") or None
+PRISM_LENS_CATALOG = "cosmos_lens_training_catalog.csv"
+PRISM_NONLENS_CATALOG = "cosmos_nonlens_training_catalog.csv"
 REAL_MANIFEST = Path(__file__).resolve().parent / "cosmos_real_manifest.csv"
 REAL_SOURCES = ("real_lens_confident", "real_lens_calibration", "lookalike", "real_nonlens")
 DIR_ARG = {"real_lens_confident": "real_lens_dir", "real_lens_calibration": "real_lens_dir",
@@ -106,7 +121,16 @@ def add_data_arguments(parser):
                         help="Deprecated: same as --train_data both")
     parser.add_argument("--prism_dir", "--mock_data_dir", dest="prism_dir", default=PRISM_DIR,
                         help="Directory with cosmos_lens_*.npy / cosmos_nonlens_*.npy and the PRISM catalogs "
-                             "(default: $LENSDET_PRISM_DIR, else the laptop's copy)")
+                             "(default: $LENSDET_PRISM_DIR, else the laptop's copy). Unused when --prism_lens_dir "
+                             "and --prism_nonlens_dir are set")
+    parser.add_argument("--prism_lens_dir", default=PRISM_LENS_DIR,
+                        help="Folder of the PRISM lenses (*.npz or *.npy, all label 1), with --prism_nonlens_dir "
+                             "instead of --prism_dir (default: $LENSDET_PRISM_LENS_DIR; on Roihu "
+                             f"{ROIHU_PRISM_LENS_DIR})")
+    parser.add_argument("--prism_nonlens_dir", default=PRISM_NONLENS_DIR,
+                        help="Folder of the PRISM non-lenses (*.npz or *.npy, all label 0), with --prism_lens_dir "
+                             "(default: $LENSDET_PRISM_NONLENS_DIR; on Roihu "
+                             f"{ROIHU_PRISM_NONLENS_DIR})")
     parser.add_argument("--split_seed", type=int, default=42,
                         help="Seed of the PRISM train/val/test split; keep it fixed when repeating runs with other --seed values")
     parser.add_argument("--max_samples_per_class", type=int, help="Max samples per data source for balancing")
@@ -176,19 +200,93 @@ def real_samples(manifest, cosmos_root, dirs=None, logger=None):
     return [Sample(p, int(y), s, int(r), str(n)) for p, y, s, r, n in zip(paths, T.label, T.source, T.region, T.near_regions)]
 
 
+def prism_samples_from_args(args):
+    """PRISM samples from --prism_lens_dir + --prism_nonlens_dir when both are set, else from --prism_dir."""
+    lens_dir, nonlens_dir = getattr(args, "prism_lens_dir", None), getattr(args, "prism_nonlens_dir", None)
+    if bool(lens_dir) != bool(nonlens_dir):
+        raise ValueError("Give both --prism_lens_dir and --prism_nonlens_dir, or neither (then --prism_dir is used)")
+    if lens_dir:
+        return prism_folder_samples(lens_dir, nonlens_dir)
+    return prism_samples(args.prism_dir)
+
+
+def prism_data_dirs(args):
+    """The folders the PRISM data come from, for logs and checksum lists."""
+    if getattr(args, "prism_lens_dir", None) and getattr(args, "prism_nonlens_dir", None):
+        return [args.prism_lens_dir, args.prism_nonlens_dir]
+    return [args.prism_dir]
+
+
+def _find_catalog(folder, preferred, columns):
+    """A CSV with the given columns in `folder` or its parent: `preferred` if it qualifies, else the only other one."""
+    found = []
+    for d in (folder, folder.parent):
+        candidates = [d / preferred] + sorted(p for p in d.glob("*.csv") if p.name != preferred)
+        for c in candidates:
+            if c.is_file() and set(columns) <= set(pd.read_csv(c, nrows=0).columns):
+                if c.name == preferred:
+                    return c
+                found.append(c)
+        if found:
+            break
+    if len(found) > 1:
+        raise ValueError(f"Several catalogs with columns {list(columns)} near {folder}: {[str(c) for c in found]}")
+    return found[0] if found else None
+
+
+def _cutout_files(folder, source):
+    files = sorted(folder.glob("*.npz")) or sorted(folder.glob("*.npy"))
+    if not files:
+        raise FileNotFoundError(f"{source}: no .npz or .npy files in {folder}")
+    return files
+
+
+def prism_folder_samples(lens_dir, nonlens_dir):
+    """PRISM lenses and non-lenses from two folders, every .npz (or, if none, .npy) file in each.
+
+    A lens's base system comes from a lens catalog (filename_base -> base_lens_id) in the lens folder or its parent,
+    or else from a `base_lens_id` array in its .npz file; a lens with neither is an error, because the split could then
+    put re-renders of one system in both training and test. The non-lens stratum (nonlens_mode) comes from a non-lens
+    catalog in the same places, if there is one."""
+    lens_dir, nonlens_dir = Path(lens_dir), Path(nonlens_dir)
+    for d in (lens_dir, nonlens_dir):
+        if not d.is_dir():
+            raise FileNotFoundError(f"PRISM directory {d} not found")
+    lens_cat = _find_catalog(lens_dir, PRISM_LENS_CATALOG, ("filename_base", "base_lens_id"))
+    base_of = dict(pd.read_csv(lens_cat, usecols=["filename_base", "base_lens_id"]).itertuples(index=False)) if lens_cat else {}
+    nonlens_cat = _find_catalog(nonlens_dir, PRISM_NONLENS_CATALOG, ("filename_base", "nonlens_mode"))
+    mode_of = dict(pd.read_csv(nonlens_cat, usecols=["filename_base", "nonlens_mode"]).itertuples(index=False)) if nonlens_cat else {}
+    out = []
+    for f in _cutout_files(lens_dir, "prism_lens"):
+        base = base_of.get(f.stem)
+        if base is not None and pd.isna(base):
+            base = None
+        if base is None and f.suffix == ".npz":
+            base = npz_scalar(f, "base_lens_id")
+        if base is None:
+            where = f"not in {lens_cat}" if lens_cat else f"no lens catalog in {lens_dir} or its parent"
+            raise ValueError(f"{f.name}: base lens system unknown ({where}, and no base_lens_id array in the file); "
+                             f"without it variations of one system could land in different splits")
+        out.append(Sample(str(f), 1, "prism_lens", -1, "", f"base{int(base)}", "lens"))
+    for f in _cutout_files(nonlens_dir, "prism_nonlens"):
+        out.append(Sample(str(f), 0, "prism_nonlens", -1, "", f.stem, f"nonlens_{mode_of.get(f.stem, 'all')}"))
+    return out
+
+
 def prism_samples(prism_dir):
+    """PRISM lenses and non-lenses from one folder (the laptop's copy): cosmos_lens_*.npy and cosmos_nonlens_*.npy."""
     if not prism_dir:
         raise ValueError("PRISM data needs --prism_dir (or use --train_data real)")
     data_dir = Path(prism_dir)
     if not data_dir.is_dir():
         raise FileNotFoundError(f"PRISM directory {data_dir} not found")
     search_dir = data_dir / "npy" if (data_dir / "npy").is_dir() else data_dir
-    lens_cat = data_dir / "cosmos_lens_training_catalog.csv"
+    lens_cat = data_dir / PRISM_LENS_CATALOG
     if not lens_cat.is_file():
         raise FileNotFoundError(f"{lens_cat} not found: the PRISM split needs each lens's base_lens_id so that variations "
                                 f"of one simulated system stay in the same split")
     base_of = dict(pd.read_csv(lens_cat, usecols=["filename_base", "base_lens_id"]).itertuples(index=False))
-    nonlens_cat = data_dir / "cosmos_nonlens_training_catalog.csv"
+    nonlens_cat = data_dir / PRISM_NONLENS_CATALOG
     mode_of = {}
     if nonlens_cat.is_file():
         C = pd.read_csv(nonlens_cat)
@@ -235,7 +333,9 @@ def collect_from_args(args, logger=None):
     if uses_real(mode):
         samples += real_samples(args.real_manifest, args.cosmos_root, real_dirs(args), logger)
     if uses_prism(mode):
-        samples += prism_samples(args.prism_dir)
+        samples += prism_samples_from_args(args)
+        if logger:
+            logger.info(f"PRISM data: {', '.join(prism_data_dirs(args))}")
     if logger:
         logger.info("Checking files for corruption:")
     samples, report = drop_corrupted(samples, logger=logger)

@@ -1,4 +1,4 @@
-"""Find corrupted .npy cutouts before training, so they are dropped from the sample list instead of reaching the model.
+"""Find corrupted .npy / .npz cutouts before training, so they are dropped from the sample list instead of reaching the model.
 
 A file is dropped when it
 - cannot be loaded (`load_error`),
@@ -29,6 +29,51 @@ FALLBACK_CACHE_DIR = Path.home() / ".cache" / "lensdetection" / "file_qc"
 N_WORKERS = min(8, os.cpu_count() or 1)
 
 
+# Array names tried, in order, for the image in an .npz cutout (PRISM's unified_npz files). LENSDET_NPZ_KEY names it
+# outright. Without a match, the one 3-D array with a 4-band axis is taken.
+NPZ_IMAGE_KEYS = ("image", "images", "img", "cutout", "data", "x", "stack", "arr_0")
+_npz_key_of = {}  # tuple of an .npz file's array names -> the image's name, so the choice is made once per layout
+
+
+def npz_image_key(npz, path=""):
+    """Name of the image array in an open .npz file."""
+    names = tuple(npz.files)
+    if names in _npz_key_of:
+        return _npz_key_of[names]
+    wanted = os.environ.get("LENSDET_NPZ_KEY")
+    if wanted:
+        if wanted not in names:
+            raise KeyError(f"{path}: no array '{wanted}' (LENSDET_NPZ_KEY); it has {list(names)}")
+        key = wanted
+    else:
+        key = next((k for k in NPZ_IMAGE_KEYS if k in names), None)
+        if key is None:
+            shapes = {k: npz[k].shape for k in names}
+            images = [k for k, s in shapes.items() if len(s) == 3 and TARGET_SHAPE[0] in (s[0], s[-1])]
+            if len(images) != 1:
+                raise KeyError(f"{path}: cannot tell which array is the image among {shapes}; set LENSDET_NPZ_KEY")
+            key = images[0]
+    _npz_key_of[names] = key
+    return key
+
+
+def load_array(path):
+    """The cutout in `path` as an array: an .npy file memory-mapped, or the image array of an .npz file."""
+    if str(path).endswith(".npz"):
+        with np.load(path) as npz:
+            return npz[npz_image_key(npz, path)]
+    return np.load(path, mmap_mode="r")
+
+
+def npz_scalar(path, key):
+    """A scalar stored next to the image in an .npz file (e.g. base_lens_id), or None if the file has no such array."""
+    with np.load(path) as npz:
+        if key not in npz.files:
+            return None
+        value = npz[key]
+    return value.item() if value.size == 1 else None
+
+
 def to_target_shape(data, target_shape=TARGET_SHAPE):
     """Bring a cutout to (C, H, W): channels-last is transposed, a flat array of the right size reshaped, other spatial
     sizes centre-cropped or zero-padded. Raises ValueError when that is impossible."""
@@ -54,8 +99,8 @@ def to_target_shape(data, target_shape=TARGET_SHAPE):
 def measure_file(path):
     """{'error': None | 'load_error: ...' | 'bad_shape: ...', 'invalid_frac': float, 'all_zero': bool} for one file."""
     try:
-        data = np.load(path, mmap_mode="r").astype(np.float32)
-    except Exception as e:  # unreadable, truncated, not an .npy file, ...
+        data = load_array(path).astype(np.float32)
+    except Exception as e:  # unreadable, truncated, not an .npy/.npz file, no image array, ...
         return {"error": f"load_error: {type(e).__name__}: {e}", "invalid_frac": 0.0, "all_zero": False}
     try:
         data = to_target_shape(data)
