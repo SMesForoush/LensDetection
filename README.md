@@ -6,6 +6,7 @@ default to the laptop (`datasets/sources.py`), so laptop runs need no path argum
 
 | Data | Default | Argument |
 |---|---|---|
+| MIRAGE (built by `scripts/build_mirage_images.py`) | `~/aalto/thesis/mirage/mirage_v1_1` | `--mirage_dir` |
 | PRISM | `~/aalto/thesis/prism/out/prism` (on Roihu: two `.npz` folders, below) | `--prism_dir`, or `--prism_lens_dir` + `--prism_nonlens_dir` |
 | Real look-alikes and non-lenses | `~/aalto/thesis/LensDetection/cosmos_data` | `--cosmos_root` |
 | Real COWLS lenses | `~/aalto/thesis/LensDetection/mock-lens-modeling/real_cowls_lenses` | `--real_lens_dir` |
@@ -13,9 +14,9 @@ default to the laptop (`datasets/sources.py`), so laptop runs need no path argum
 The defaults are anchored at the home directory, so a git worktree of the repo reads the same (git-ignored) data as the
 main checkout. The lens default applies only while `--cosmos_root` is the default: with a `--cosmos_root` of your own,
 the lenses are read from it too, unless `--real_lens_dir` is given. On another machine, set the defaults in the
-environment instead: `LENSDET_PRISM_LENS_DIR` + `LENSDET_PRISM_NONLENS_DIR` (or `LENSDET_PRISM_DIR`),
-`LENSDET_COSMOS_ROOT` and, if the lenses are not under that root, `LENSDET_REAL_LENS_DIR` (on Roihu,
-`slurm/roihu_env.sh` sets them). Arguments still win over the environment.
+environment instead: `LENSDET_MIRAGE_DIR`, `LENSDET_PRISM_LENS_DIR` + `LENSDET_PRISM_NONLENS_DIR` (or
+`LENSDET_PRISM_DIR`), `LENSDET_COSMOS_ROOT` and, if the lenses are not under that root, `LENSDET_REAL_LENS_DIR` (on
+Roihu, `slurm/roihu_env.sh` sets them). Arguments still win over the environment.
 
 ## Data and training from scratch
 
@@ -30,12 +31,14 @@ legacy and reads the same data.
 
 | `--train_data` | Train / validation / test | Real images |
 |---|---|---|
-| `prism` (default) | PRISM simulations only, split 70/15/15 by lens system | not read; kept for the external evaluation |
+| `mirage` (default) | MIRAGE simulations only, split by sky region | not read; kept for the evaluation (only the test region's are fully external) |
+| `prism` | PRISM simulations only, split 70/15/15 by lens system | not read; kept for the external evaluation |
 | `real` | real images, split by sky region | all three splits |
+| `real+mirage` | real + MIRAGE, both split by sky region | all three splits |
 | `both` | real + PRISM, each split its own way | all three splits |
 
-The default used to be real data. Old command lines that relied on it now train on PRISM, so pass
-`--train_data real` to keep them as they were; the log warns when `--train_data` is not given. `--include_prism` is
+The default used to be real data, then PRISM; it is now MIRAGE. Pass `--train_data prism` (or `real`) to keep an
+old command line as it was; the log warns when `--train_data` is not given. `--include_prism` is
 an old name for `--train_data both`. `system_info.json` and `test_results.json` record `train_data` and
 `split_seed`, and `test_results.json` also has `split_sizes` (images, lenses and sources per split).
 `datasets.sources.all_real_samples(args)` returns every usable real image, unsplit, for the evaluation on real data.
@@ -82,12 +85,26 @@ The manifest is built by `scripts/build_real_manifest.py` from the mock-lens-mod
 the three lens cutouts trimmed at a tile edge (COSJ100024+021749, COSJ095953+022159, COSJ100101+021819) and the
 four AnomalyMatch lens candidates that were among the non-lenses (104781, 628424, 87284, 82656).
 
-**Split by sky region** (`--train_data real|both`). DR1 is divided into 5 sky regions. Region `--test_region` (default 0) is the test set,
+**Split by sky region** (`--train_data mirage|real|real+mirage|both`). DR1 is divided into 5 sky regions. Region `--test_region` (default 0) is the test set,
 `--val_region` (default 4) the validation set, and the other three regions are training data. Training-region
 images within 13" of the validation or test region are dropped, so no training cutout shares pixels with a
 validation or test cutout.
 
-**PRISM simulations** (`--train_data prism|both`). `--prism_dir DIR` (default: the laptop's
+**MIRAGE simulations** (`--train_data mirage|real+mirage`). MIRAGE (`mock-lens-modeling/datasets/README.md`) is
+the collaborators' simulation: a real DR1 galaxy (the host, unchanged) plus the light of a background galaxy lensed by
+an SIE + shear centred on it. `mirage_lens` = host + lensed arc (label 1), `mirage_companion` = the same host + the
+same source unlensed (label 0), `mirage_host` = the bare host (label 0). Build the images once with
+`scripts/build_mirage_images.py --out DIR` (reads `mock-lens-modeling/datasets/<dataset>/training_rows.csv`,
+default `mirage_v1_1`; writes `DIR/mirage_index.csv`, composes lenses and companions, symlinks hosts and the ready-made
+v1.1 images; `--limit N` for a smoke subset), then point `--mirage_dir` at DIR (on Roihu `LENSDET_MIRAGE_DIR`,
+`$LENSDET_PROJECT_DIR/lensdet_mirage/mirage_v1_1`). Each example carries its host's sky region, so the region split
+above applies: the lenses, companions and bare host of one galaxy share a split, and no training host is within 13" of
+the validation or test region. A host's NaN pixels are kept in its lenses and companions (the collaborators' recipe
+zeroes them), so every kind is inpainted the same way and the NaN pattern cannot give a lens away. MIRAGE hosts are
+real pool galaxies, some of them look-alikes of the real evaluation set, so for a MIRAGE model only the real images of
+the test region are fully external (`held_out_region` in `real_results.json`).
+
+**PRISM simulations** (`--train_data prism|both`, kept for comparisons). `--prism_dir DIR` (default: the laptop's
 `~/aalto/thesis/prism/out/prism`; on Roihu `/scratch/ituomine/COSMOS-WEB-LENS/prism_jwst_cosmosweb_v5`) holds `cosmos_lens_*.npy` (`prism_lens`, label 1)
 and `cosmos_nonlens_*.npy` (`prism_nonlens`, label 0). They have no sky position and are split 70/15/15, grouped by
 `base_lens_id` from `DIR/cosmos_lens_training_catalog.csv`: the 25 variations of one simulated lens system always land
@@ -112,7 +129,8 @@ than 300 × 300 (the 400-pixel non-lenses) are centre-cropped. `slurm/setup_roih
 the one picked.
 
 ```bash
-python -m pipelines.lensnet --output_dir results/lensnet_prism --gpu              # PRISM only (default)
+python -m pipelines.lensnet --output_dir results/lensnet_mirage --gpu             # MIRAGE only (default)
+python -m pipelines.lensnet --train_data prism --output_dir results/lensnet_prism --gpu
 python -m pipelines.lensnet --train_data real --output_dir results/lensnet_real --gpu
 python -m pipelines.lensnet --train_data both --output_dir results/lensnet_real_prism --gpu
 ```
@@ -147,7 +165,7 @@ F444W), 300 × 300 px, each band scaled to [0, 1] between its 0.5 and 99.5 perce
 training arguments apply.
 
 ```bash
-python -m pipelines.lensnet --output_dir results/lensnet_prism --gpu
+python -m pipelines.lensnet --output_dir results/lensnet_mirage --gpu
 ```
 
 `train.py` is the earlier LensNet script, kept as **legacy** so the pilot runs can be reproduced. It has its own loop
@@ -161,7 +179,7 @@ own input transform. `--outcomes FP,FN` picks the error types, `--num_samples` h
 `gradcam_<csv name>.png` and the rows shown as `gradcam_<csv name>.csv`.
 
 ```bash
-python scripts/gradcam.py results/lensnet_prism --predictions real_predictions.csv --outcomes FP,FN --num_samples 24
+python scripts/gradcam.py results/lensnet_mirage --predictions real_predictions.csv --outcomes FP,FN --num_samples 24
 ```
 
 ## Published lens finders: from scratch or fine-tuned
@@ -274,7 +292,9 @@ unsplit) with a trained model, at the threshold that the training run chose on i
 transform and threshold are all read from the checkpoint. There is no threshold option, and no PRISM or validation
 data is read. Checkpoints from before the threshold was stored use the threshold in the `test_results.json` next to
 them, if that file says it was chosen on validation and its best epoch matches the checkpoint. A model trained with
-`--train_data real|both` has seen real images, so the script warns and sets `"external_evaluation": false`.
+`--train_data real|both|real+mirage` has seen real images, so the script warns and sets `"external_evaluation": false`.
+For models trained on MIRAGE or real data it adds `held_out_region`: the same metrics over the real images of the run's
+`--test_region` only (for MIRAGE the fully external set; for real data the real test split, unsubsampled).
 
 ```bash
 python -m pipelines.evaluate_real results/deeplens_prism --gpu     # a run directory, or a .pth file
@@ -308,10 +328,12 @@ python scripts/aggregate_runs.py results          # or results/smoke
 `scripts/aggregate_runs.py` reads every `test_results.json` and `real_results.json` under the folders it is given and
 writes, to `--output_dir` (default `<folder>/aggregate`): `metrics_long.csv` (model, seed, set, metric, value),
 `summary.csv` (mean, sample sd, min, max per model, set and metric), `runs.csv`, and one LaTeX `tabular` per set,
-`summary_<set>.tex` (booktabs, mean $\pm$ sd, `--tex_metrics`), for `\input` in the thesis. The sets are `prism_test`
-(only runs trained with `--train_data prism`), `real` (all real images), `real_confident` and `real_calibration` (the
-two lens tiers, each with all non-lenses). It prints the same table and warns about runs that cannot be averaged
-together: a repeated (model, seed), different split seeds, or training data other than PRISM.
+`summary_<set>.tex` (booktabs, mean $\pm$ sd, `--tex_metrics`), for `\input` in the thesis. The sets are `mirage_test`
+/ `prism_test` (only runs trained with `--train_data mirage` / `prism`), `real` (all real images), `real_confident`
+and `real_calibration` (the two lens tiers, each with all non-lenses), and `real_heldout` / `real_heldout_confident`
+(the test region's real images, from `held_out_region`). It prints the same table and warns about runs that cannot be
+averaged together (a repeated (model, seed), different split seeds or training data) and about real sets that are not
+fully external.
 
 ### Error analysis of the real-data errors
 
@@ -361,12 +383,14 @@ evaluation are the same. Only the device differs: CUDA with mixed precision, rec
 # once, on a Roihu login node
 git clone git@github.com:SMesForoush/LensDetection.git /scratch/ituomine/COSMOS-WEB-LENS/LensDetection-git
 cd /scratch/ituomine/COSMOS-WEB-LENS/LensDetection-git && slurm/setup_roihu.sh
+# once: the MIRAGE images in the pipelines' layout (default data; mock-lens-modeling is only read)
+source slurm/roihu_env.sh && python3 scripts/build_mirage_images.py --out "$LENSDET_MIRAGE_DIR"
 # smoke job: every architecture, 2 epochs on 100 images per class (R26)
 MODELS="lensnet deeplens efficientnet" SEEDS=0 slurm/submit.sh results/roihu/smoke --time=0:30:00 \
     -- --max_samples_per_class 100 --epochs 2
 # a final matrix (E27): 3 architectures x 5 seeds; resubmitting the same command resumes it
 MODELS="lensnet deeplens efficientnet" SEEDS="0 1 2 3 4" slurm/submit.sh results/roihu/e27
-TRAIN_DATA=both slurm/submit.sh results/roihu/e29_both       # other configurations: their own results directory
+TRAIN_DATA=prism slurm/submit.sh results/roihu/e27_prism     # other configurations (prism, both, ...): their own results directory
 squeue --me; tail -f logs/lensdet_<job>_<task>.out
 # on the laptop
 scripts/sync_roihu.sh results/roihu/e27 && .venv/bin/python scripts/aggregate_runs.py results/roihu/e27

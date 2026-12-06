@@ -10,11 +10,16 @@ real_results.json. The model and seed come from the run's system_info.json (else
 <model>/seed_<s> directory names of scripts/run_seeds.sh).
 
 Evaluation sets (one row block each):
+    mirage_test       the synthetic MIRAGE test split (its test sky region), at the threshold chosen on MIRAGE validation
+                      (test_results.json "test"; only runs trained with --train_data mirage)
     prism_test        the synthetic PRISM test split, at the threshold chosen on PRISM validation (test_results.json "test";
                       only runs trained with --train_data prism, whose test split is PRISM)
     real              every real COSMOS-Web image, at the same frozen threshold (real_results.json "overall")
     real_confident    confident real lenses + all real non-lenses (real_results.json "per_tier")
     real_calibration  calibration real lenses + all real non-lenses
+    real_heldout      the real images of the run's test sky region (real_results.json "held_out_region"; runs trained
+                      on MIRAGE or real data). For MIRAGE runs the only fully external real set
+    real_heldout_confident  confident real lenses + all real non-lenses of that region
 Metrics: the threshold-free ROC-AUC and PR-AUC, the PR-AUC of a random classifier (= prevalence), and recall,
 specificity, FPR, precision, F1, F2 and accuracy at the frozen threshold, plus the threshold and the best epoch.
 
@@ -24,8 +29,8 @@ Writes to --output_dir (default <first input>/aggregate):
     summary.csv       model, set, metric, n_seeds, mean, sd (sample sd, ddof = 1), min, max, seeds
     summary_<set>.tex one LaTeX tabular per set (booktabs; rows = models, cells = mean $\\pm$ sd), for \\input in a
                       table environment of the thesis
-Prints the mean +- sd table. Runs that do not share one --split_seed, or that did not train on PRISM only, are
-reported, because their seeds do not form one comparable group.
+Prints the mean +- sd table. Runs that do not share one --split_seed or one --train_data, or whose real sets are not
+external, are reported, because their seeds do not form one comparable group.
 """
 import argparse
 import json
@@ -39,10 +44,15 @@ import pandas as pd
 
 logger = logging.getLogger("aggregate_runs")
 
-SETS = ("prism_test", "real", "real_confident", "real_calibration")
-SET_LABELS = {"prism_test": "PRISM test (synthetic)", "real": "COSMOS-Web, all real images",
+SIM_TEST_SETS = {"mirage": "mirage_test", "prism": "prism_test"}  # --train_data -> its synthetic test set
+SETS = ("mirage_test", "prism_test", "real", "real_confident", "real_calibration", "real_heldout",
+        "real_heldout_confident")
+SET_LABELS = {"mirage_test": "MIRAGE test region (synthetic)", "prism_test": "PRISM test (synthetic)",
+              "real": "COSMOS-Web, all real images",
               "real_confident": "COSMOS-Web, confident lenses + all non-lenses",
-              "real_calibration": "COSMOS-Web, calibration lenses + all non-lenses"}
+              "real_calibration": "COSMOS-Web, calibration lenses + all non-lenses",
+              "real_heldout": "COSMOS-Web, held-out test region",
+              "real_heldout_confident": "COSMOS-Web, held-out test region, confident lenses + all non-lenses"}
 METRICS = ("roc_auc", "pr_auc", "pr_auc_random", "recall", "specificity", "fpr", "precision", "f1", "f2", "acc",
            "threshold", "best_epoch")
 METRIC_LABELS = {"roc_auc": "ROC-AUC", "pr_auc": "PR-AUC", "pr_auc_random": "PR-AUC (random)", "recall": "Recall",
@@ -141,15 +151,20 @@ def read_run(run_dir):
         if "test" not in test:
             logger.warning(f"{run_dir}/test_results.json has no 'test' block (a legacy train.py run); "
                            f"its test metrics are skipped")
-        elif train_data != "prism":
-            logger.warning(f"{run_dir}: trained with --train_data {train_data}, so its test split is not the PRISM "
-                           f"test split; its test metrics are skipped")
+        elif train_data not in SIM_TEST_SETS:
+            logger.warning(f"{run_dir}: trained with --train_data {train_data}, so its test split is not one "
+                           f"simulation's test split; its test metrics are skipped")
         else:
-            blocks["prism_test"] = {**with_derived(test["test"]), "best_epoch": test.get("best_epoch")}
+            blocks[SIM_TEST_SETS[train_data]] = {**with_derived(test["test"]), "best_epoch": test.get("best_epoch")}
     if real is not None:
         blocks["real"] = with_derived(real["overall"])
         for tier, m in real.get("per_tier", {}).items():
             blocks[f"real_{tier}"] = with_derived(m)
+        held = real.get("held_out_region")
+        if held:
+            blocks["real_heldout"] = with_derived(held["overall"])
+            if "confident" in held.get("per_tier", {}):
+                blocks["real_heldout_confident"] = with_derived(held["per_tier"]["confident"])
     info = {"run_dir": str(run_dir), "model": model, "seed": int(seed),
             "split_seed": (test or {}).get("split_seed", system.get("split_seed", arguments.get("split_seed"))),
             "train_data": train_data,
@@ -191,10 +206,16 @@ def check_runs(runs):
     if len(split_seeds) > 1:
         logger.warning(f"The runs use different --split_seed values {sorted(split_seeds)}; "
                        f"only --seed should vary between repetitions")
-    not_prism = runs[runs["train_data"].notna() & (runs["train_data"] != "prism")]
-    for _, r in not_prism.iterrows():
-        logger.warning(f"{r['run_dir']}: trained with --train_data {r['train_data']}, not PRISM only; "
-                       f"its real-set metrics are not an external evaluation")
+    modes = runs["train_data"].dropna().unique()
+    if len(modes) > 1:
+        logger.warning(f"The runs were trained on different data {sorted(modes)}; aggregate one --train_data at a time")
+    for _, r in runs[runs["train_data"].notna()].iterrows():
+        if r["train_data"] == "mirage":
+            logger.warning(f"{r['run_dir']}: trained on MIRAGE (real host galaxies of the training regions); only "
+                           f"real_heldout is a fully external real-data evaluation")
+        elif r["train_data"] != "prism":
+            logger.warning(f"{r['run_dir']}: trained with --train_data {r['train_data']}, which has real data; "
+                           f"its real-set metrics are not an external evaluation")
 
 
 def summarise(long):

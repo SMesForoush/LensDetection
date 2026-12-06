@@ -27,7 +27,7 @@
 #   MODELS/MODEL   pipelines (default: lensnet deeplens efficientnet)
 #   SEEDS/SEED     training seeds (default: 0 1 2 3 4)
 #   SPLIT_SEED     data split seed shared by every run (default 42; keep it fixed)
-#   TRAIN_DATA     prism (default) | real | both, see datasets/sources.py
+#   TRAIN_DATA     mirage (default) | prism | real | real+mirage | both, see datasets/sources.py
 #   INPUT_PRESET   thesis (default) | native (published inputs; pretrained side experiment; forced for gravit)
 #   PRETRAINED     0 (default: random init) | 1 (published Keras weights for teglie/deeplens; side experiment)
 #   WEIGHTS_DIR    where the published weights are (default: weights, see scripts/download_weights.sh)
@@ -53,7 +53,7 @@ if [ "$i" -ge "$n" ]; then echo "finetune.sh: task $i but only $n (model, seed) 
 model="${models[$(( i / ${#seeds[@]} ))]}"
 seed="${seeds[$(( i % ${#seeds[@]} ))]}"
 
-TRAIN_DATA="${TRAIN_DATA:-prism}"
+TRAIN_DATA="${TRAIN_DATA:-mirage}"
 INPUT_PRESET="${INPUT_PRESET:-thesis}"
 PRETRAINED="${PRETRAINED:-0}"
 WEIGHTS_DIR="${WEIGHTS_DIR:-weights}"

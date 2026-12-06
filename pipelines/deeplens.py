@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Train CMU DeepLens (Lanusse et al. 2018) from scratch, or fine-tune LEXACTUM's weights (Magro et al. 2021).
 
-    python -m pipelines.deeplens --output_dir ... --gpu [--train_data prism|real|both --prism_dir ...]
+    python -m pipelines.deeplens --output_dir ... --gpu [--train_data mirage|prism|real|real+mirage|both --mirage_dir ... --prism_dir ...]
     python -m pipelines.deeplens --weights weights/lexactum/ground_cmu_deeplens_250epochs.h5 \
         --input_preset native --output_dir ... --gpu
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Train the LensNet baseline (models/lensnet.py) from random initialisation with the shared runner.
 
-    python -m pipelines.lensnet --output_dir ... --gpu [--no-augment --train_data prism|real|both --prism_dir ...]
+    python -m pipelines.lensnet --output_dir ... --gpu [--no-augment --train_data mirage|prism|real|real+mirage|both --mirage_dir ... --prism_dir ...]
 
 LensNet is a five-block VGG-style CNN (1,753,570 parameters) with global average pooling, so it takes any input size.
 It goes through pipelines/common.py::run_finetuning like the other models: same data, split, training recipe (C13:

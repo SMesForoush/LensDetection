@@ -2,7 +2,7 @@
 """Train the TEGLIE / Lens Detector 15 CNN+transformer (Thuruthipilly et al. 2022; Grespan et al. 2024) from scratch,
 or fine-tune its published weights.
 
-    python -m pipelines.teglie --output_dir ... --gpu [--train_data prism|real|both --prism_dir ...]
+    python -m pipelines.teglie --output_dir ... --gpu [--train_data mirage|prism|real|real+mirage|both --mirage_dir ... --prism_dir ...]
     python -m pipelines.teglie --weights "weights/teglie/Lens Detector 15.h5" --input_preset native \
         --output_dir ... --gpu
 

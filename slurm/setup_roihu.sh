@@ -45,6 +45,11 @@ for d in "$LENSDET_PRISM_LENS_DIR" "$LENSDET_PRISM_NONLENS_DIR" "$LENSDET_COSMOS
 done
 echo "PRISM lens .npz files:     $(find "$LENSDET_PRISM_LENS_DIR" -maxdepth 1 -name '*.npz' 2>/dev/null | wc -l)"
 echo "PRISM non-lens .npz files: $(find "$LENSDET_PRISM_NONLENS_DIR" -maxdepth 1 -name '*.npz' 2>/dev/null | wc -l)"
+if [ -f "$LENSDET_MIRAGE_DIR/mirage_index.csv" ]; then
+  echo "ok   $LENSDET_MIRAGE_DIR ($(($(wc -l < "$LENSDET_MIRAGE_DIR/mirage_index.csv") - 1)) MIRAGE examples)"
+else
+  echo "MISSING $LENSDET_MIRAGE_DIR/mirage_index.csv: python3 scripts/build_mirage_images.py --out \"$LENSDET_MIRAGE_DIR\""
+fi
 echo "== PRISM .npz layout (the image array the loader picks; set LENSDET_NPZ_KEY if it is the wrong one)"
 python3 - <<'EOF'
 import json, os, sys
