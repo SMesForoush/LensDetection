@@ -334,7 +334,7 @@ evaluation are the same. Only the device differs: CUDA with mixed precision, rec
 
 | File | Role |
 |---|---|
-| `slurm/roihu_env.sh` | Sourced by every job: `module load python-pytorch`, the project venv, the `LENSDET_*` data paths. |
+| `slurm/roihu_env.sh` | Sourced by every job: `module load python-pytorch/2.13` (pinned), the project venv, the `LENSDET_*` data paths. |
 | `slurm/setup_roihu.sh` | Once, on a login node: makes the venv (adds `timm` etc. to the module), checks imports and data, and compares the data's checksums with the laptop's list in git (`datasets/data_checksums_laptop.csv`). |
 | `slurm/submit.sh` | Submits a models x seeds matrix as one job array (one GPU per run), sized automatically. |
 | `slurm/finetune.sh` | One array task: model `i / n_seeds`, seed `i % n_seeds`, then `pipelines.evaluate_real`. |
@@ -358,6 +358,7 @@ scripts/sync_roihu.sh results/roihu/e27 && .venv/bin/python scripts/aggregate_ru
 
 `submit.sh` takes `sbatch` options before `--` (e.g. `--time`, `--partition`) and training arguments after it, and
 `MAX_PARALLEL=n` limits how many tasks run at once. `DRY_RUN=1` prints the `sbatch` command only. The defaults in
-`slurm/finetune.sh` (account `ituomine`, partition `gpumedium`, 1x GH200, 72 CPUs, 32 GB, 4 h) are the pilot's; set
-`--time` from the smoke job's epoch times.
+`slurm/finetune.sh` (account `ituomine`, partition `gpumedium`, 1 node, 1x GH200, 72 CPUs, 4 h) follow CSC's Roihu
+single-GPU example; memory comes with the GPU (212 GiB), so there is no `--mem`. `gpumedium` allows up to 36 h; set
+`--time` from the smoke job's epoch times. For a first quick check, `--partition=gputest --time=0:15:00`.
 

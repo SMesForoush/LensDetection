@@ -8,11 +8,13 @@
 # LENSDET_* variables that datasets/sources.py reads, so no path arguments are needed (they still override).
 #
 # Every setting can be overridden from the environment before sourcing, e.g.
-#   LENSDET_MODULE=python-pytorch/2.7 source slurm/roihu_env.sh
+#   LENSDET_MODULE=python-pytorch/2.10 source slurm/roihu_env.sh
 # Not `set -u` safe on purpose: the module system is not.
 
 LENSDET_PROJECT_DIR="${LENSDET_PROJECT_DIR:-/scratch/ituomine/COSMOS-WEB-LENS}"
-LENSDET_MODULE="${LENSDET_MODULE:-python-pytorch}"   # unversioned = CSC's default; the version lands in system_info.json
+# Pinned, so that every final run uses the same PyTorch even if CSC moves its default (on 2026-12-06 Roihu had 2.10 and
+# 2.13, default 2.13). The venv is built on top of this module: after changing it, make a new venv (LENSDET_VENV).
+LENSDET_MODULE="${LENSDET_MODULE:-python-pytorch/2.13}"
 LENSDET_VENV="${LENSDET_VENV:-$LENSDET_PROJECT_DIR/venv-lensdet}"
 
 module load "$LENSDET_MODULE" || { echo "roihu_env.sh: 'module load $LENSDET_MODULE' failed" >&2; return 1 2>/dev/null || exit 1; }

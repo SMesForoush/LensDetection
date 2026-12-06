@@ -527,8 +527,12 @@ Time per run on a GH200 is not measured yet; the R26 smoke job measures it. On t
 per epoch, LensNet about 20 s and EfficientNet-B0 about 31 s.
 
 ### R26. Set up Roihu (was O26)
-- **Status:** in progress (branch `claude/e18-smoke-results`, not committed). Scripts done and tested on the laptop
-  (steps 5–8); steps 1–4 and the smoke job need a Roihu login. **Blocks everything below.**
+- **Status:** in progress. Scripts merged (#22) and tested on the laptop (steps 5–8); step 2 partly checked on Roihu
+  (2026-12-06, below); steps 1, 3, 4 and the smoke job are open. **Blocks everything below.**
+  - Checked on Roihu (2026-12-06): `sinfo` lists `gpumedium` (36 h limit) and `gputest` (15 min); `module avail`
+    shows `python-pytorch/2.10` and `/2.13` (default). `slurm/roihu_env.sh` now pins `python-pytorch/2.13`.
+    `slurm/finetune.sh` follows CSC's single-GPU example (`--nodes=1`, `--gres=gpu:gh200:1`, 72 CPUs) and has no
+    `--mem` line any more: on Roihu memory is fixed per GPU (212 GiB). Still to see: `timm` in the venv, the smoke job.
   - Done: `slurm/finetune.sh` rewritten as an array task that calls `scripts/run_seeds.sh` for one (model, seed)
     (shared recipe, `<RESULTS>/<model>/seed_<s>/`, resume, `--real` evaluation); `slurm/submit.sh` sizes `--array`
     for a models × seeds matrix; `slurm/roihu_env.sh` (module, venv, data paths); `slurm/setup_roihu.sh` (venv with
@@ -539,18 +543,16 @@ per epoch, LensNet about 20 s and EfficientNet-B0 about 31 s.
   - Tested on the laptop with a stand-in `module` command: a 1-epoch LensNet task through `slurm/finetune.sh` wrote
     every output plus `real_results.json`, read the data through the `LENSDET_*` variables, and a second call skipped
     it; the array mapping and the out-of-range check work; `submit.sh` dry run prints the right `sbatch` call.
-  - Not checked (needs Roihu): module name and version, partition name, memory, time limit, the Roihu data.
-- **Where it stands:** `slurm/finetune.sh` has a case for all five models (`MODEL=`, `PRETRAINED=`, `TRAIN_DATA=`,
-  `INPUT_PRESET=`) and passes `--prism_dir`/`--cosmos_root` explicitly, which it must, because the defaults point to the
-  laptop. Nothing has run on Roihu since the pilot. It predates C13 and still overrides the shared recipe:
-  `--lens_weight_multiplier 1.2` (recipe: 1.0), a fixed `--seed 42`, `--max_samples_per_class 30000`, a 1-hour time
-  limit and no real-data evaluation. `submit_training.sh` (untracked) is an older Mahti job for `train.py`; delete it.
-  SSH from this laptop to Roihu has never been set up (no host entry, no known host).
-- **Files:** `slurm/finetune.sh`, new `slurm/array.sh` (or a `--slurm` mode in `scripts/run_seeds.sh`), `README.md`
+  - Not checked (needs Roihu): the Roihu data, the epoch times, the time limit for E27.
+- **Where it stands:** nothing has run on Roihu since the pilot. SSH from this laptop to Roihu is not set up yet (no
+  `Host roihu` entry in `~/.ssh/config`, which `scripts/sync_roihu.sh` needs). A run cut off by the time limit has no
+  `test_results.json` and trains again from the start, so `--time` must fit a whole run.
+- **Files:** `slurm/finetune.sh`, `slurm/submit.sh`, `slurm/roihu_env.sh`, `slurm/setup_roihu.sh`, `README.md`
 - **To do:**
   1. Access: SSH key registered in MyCSC, a `Host roihu` entry in `~/.ssh/config`, project `ituomine` has GPU
      billing units for the window. Ask how many GPU hours the project has.
-  2. Check that `module load python-pytorch/<version>` exists on Roihu and has `timm`; else a venv on top of it.
+  2. ~~Check that `module load python-pytorch/<version>` exists on Roihu~~ (2.13, pinned); `slurm/setup_roihu.sh`
+     adds `timm` etc. in a venv on top of it.
   3. Code on Roihu: a git clone of this repo under `/scratch/ituomine/COSMOS-WEB-LENS/LensDetection`, updated with
      `git pull` (no hand-copied files).
   4. Data: check that `ROIHU_PRISM_DIR` and `ROIHU_COSMOS_ROOT` hold the same files as the laptop copies (file count and
