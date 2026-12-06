@@ -7,7 +7,8 @@
   defaults): cross-entropy without class weights or label smoothing, AdamW (lr 1e-3, weight decay 1e-4), 1 epoch of
   linear warm-up then cosine decay, batch 64, at most 50 epochs, D4 flips/rotations on, PyTorch's default init
 - model selection and early stopping on the validation loss: the lowest-loss epoch is kept, patience 10
-- the decision threshold is tuned on the *validation* set and then applied to the test set
+- the decision threshold is chosen on the *validation* set (default: the highest threshold with recall >= 0.90,
+  decision D3; --threshold_rule max_f2 for the old rule; both are stored) and then applied to the test set
 - pretrained runs (--weights, GraViT) use the `finetune` recipe instead (FINETUNE_RECIPE plus each model's own
   overrides, see parse_args_with_recipe): a side experiment, labelled as such in system_info.json
 - pretrained backbones may get their own learning rate; frozen BatchNorm layers stay in eval mode
@@ -91,6 +92,7 @@ def build_arg_parser(description):
                    help="Never stop early before this many epochs have been trained")
     t.add_argument("--checkpoint_freq", type=int, default=0, help="Also save every N epochs (0 = off)")
     t.add_argument("--seed", type=int, default=42)
+    add_threshold_arguments(p.add_argument_group("decision threshold (chosen on the validation split; decision D3)"))
 
     s = p.add_argument_group("system")
     s.add_argument("--gpu", action="store_true", help="Use a GPU: NVIDIA (CUDA) if present, else Apple Silicon (MPS)")
@@ -456,12 +458,40 @@ def format_ci(ci, key):
     return f" [{ci[key][0]:.4f}, {ci[key][1]:.4f}]" if ci and ci.get(key) else ""
 
 
-# How the decision threshold is chosen (on validation only). Stored in best_model.pth and test_results.json so that
-# pipelines/evaluate_real.py applies the same frozen threshold to the real images. Change it together with
-# best_f2_threshold once decision D3 (TODO.md) is settled.
-THRESHOLD_RULE = "max_f2_on_validation"
 # How the checkpoint is chosen (C13): the epoch with the lowest validation loss; early stopping uses the same quantity.
 SELECTION_RULE = "min_val_loss"
+
+# How the decision threshold is chosen, on the validation split only (decision D3 in TODO.md). `--threshold_rule`:
+#   recall_target (default): the highest threshold whose validation recall is >= --target_recall (default 0.90).
+#       Recall and FPR do not depend on the lens prevalence, so a threshold set this way keeps its meaning on the
+#       imbalanced real set.
+#   max_f2: the threshold in 0.05, 0.06, ..., 0.95 with the highest validation F2 (the rule before D3; the E19 runs).
+#       F2 includes precision, which depends on the prevalence, so it does not carry over to the real set.
+# Every run stores both thresholds (`threshold_alternatives`); `threshold` and `threshold_rule` are the chosen one.
+# pipelines/evaluate_real.py applies the frozen threshold to the real images and reports both.
+THRESHOLD_RULES = ("recall_target", "max_f2")
+DEFAULT_TARGET_RECALL = 0.90
+MAX_F2_RULE_NAME = "max_f2_on_validation"
+
+
+def add_threshold_arguments(group):
+    group.add_argument("--threshold_rule", choices=THRESHOLD_RULES, default="recall_target",
+                       help="How the decision threshold is chosen on the validation split. recall_target: the highest "
+                            "threshold with validation recall >= --target_recall (decision D3). max_f2: the threshold "
+                            "in 0.05..0.95 with the highest validation F2. Both are stored; this one is applied")
+    group.add_argument("--target_recall", type=float, default=DEFAULT_TARGET_RECALL,
+                       help="Validation recall that the recall_target rule must reach, in (0, 1]")
+    return group
+
+
+def threshold_rule_name(rule, target_recall=DEFAULT_TARGET_RECALL):
+    """The name stored with a threshold, e.g. 'recall_ge_0.90_on_validation' or 'max_f2_on_validation'."""
+    if rule == "max_f2":
+        return MAX_F2_RULE_NAME
+    if rule == "recall_target":
+        target = f"{target_recall:.2f}" if round(target_recall, 2) == target_recall else f"{target_recall:g}"
+        return f"recall_ge_{target}_on_validation"
+    raise ValueError(f"Unknown threshold rule '{rule}'")
 
 
 def best_f2_threshold(y_true, y_score):
@@ -473,7 +503,42 @@ def best_f2_threshold(y_true, y_score):
     return best_t
 
 
+def recall_target_threshold(y_true, y_score, target=DEFAULT_TARGET_RECALL):
+    """The highest threshold t for which recall(lens_probability >= t) >= target, computed exactly.
+
+    With the lens scores sorted from high to low, t is the k-th highest lens score, k = ceil(target * n_lenses): at t
+    at least k lenses are predicted lenses (more if scores tie), and at any higher threshold at most k - 1 are."""
+    if not 0 < target <= 1:
+        raise ValueError(f"target recall must be in (0, 1], got {target}")
+    lens_scores = np.sort(np.asarray(y_score, dtype=float)[np.asarray(y_true) == 1])[::-1]
+    if not len(lens_scores):
+        raise ValueError("no lenses in the data, so no threshold reaches a recall target")
+    k = min(max(math.ceil(round(target * len(lens_scores), 9)), 1), len(lens_scores))  # round: 0.9 * n float error
+    return float(lens_scores[k - 1])
+
+
+def validation_thresholds(y_true, y_score, rule="recall_target", target_recall=DEFAULT_TARGET_RECALL):
+    """(threshold, rule name, {rule name: threshold} for every rule), all chosen on the given (validation) data."""
+    alternatives = {threshold_rule_name("recall_target", target_recall):
+                    recall_target_threshold(y_true, y_score, target_recall),
+                    MAX_F2_RULE_NAME: best_f2_threshold(y_true, y_score)}
+    name = threshold_rule_name(rule, target_recall)
+    return alternatives[name], name, alternatives
+
+
+COMPACT_METRICS = ("threshold", "recall", "specificity", "fpr", "precision", "f1", "confusion_matrix")
+
+
+def compact_metrics(y_true, y_score, threshold):
+    """The thresholded part of binary_metrics, for reporting the alternative thresholds."""
+    m = binary_metrics(y_true, y_score, threshold)
+    return {k: m[k] for k in COMPACT_METRICS}
+
+
 def save_predictions(path, paths, origins, y_true, y_score, threshold):
+    # float64, so the CSV holds the exact scores: the recall-target threshold equals one validation lens score, and a
+    # float32 column would be written rounded and could read back just below it.
+    y_score = np.asarray(y_score, dtype=np.float64)
     y_pred = (y_score >= threshold).astype(int)
     df = pd.DataFrame({"file_path": paths, "data_source": origins, "true_label": y_true,
                        "predicted_label": y_pred, "lens_probability": y_score,
@@ -514,14 +579,17 @@ def run_finetuning(args, model_name, model, model_config, head_params, train_tra
     eval_transform = train_transform.without_augmentation()
     data_info = {"train_data": resolve_train_data(args, logger), "split_seed": args.split_seed}
     recipe = getattr(args, "recipe", "thesis")
+    if not 0 < args.target_recall <= 1:
+        raise SystemExit(f"--target_recall must be in (0, 1], got {args.target_recall}")
+    rule_name = threshold_rule_name(args.threshold_rule, args.target_recall)
     logger.info(f"Training recipe '{recipe}'" + (" (pretrained side experiment)" if recipe == "finetune" else "") +
                 f": lr {args.learning_rate:g}, weight decay {args.weight_decay:g}, batch {args.batch_size}, "
                 f"max {args.epochs} epochs, warm-up {args.warmup_epochs}, augment {args.augment}, "
-                f"selection on {SELECTION_RULE}, patience {args.early_stop_patience}")
+                f"selection on {SELECTION_RULE}, patience {args.early_stop_patience}, threshold {rule_name}")
 
     with open(output_dir / "system_info.json", "w") as f:
         json.dump({"model_name": model_name, "model_config": model_config, "recipe": recipe,
-                   "selection": SELECTION_RULE, "input_preset": args.input_preset,
+                   "selection": SELECTION_RULE, "threshold_rule": rule_name, "input_preset": args.input_preset,
                    "transform": eval_transform.config(), **data_info, "arguments": vars(args), "python_version": sys.version, "pytorch_version": torch.__version__,
                    "cuda_version": torch.version.cuda if torch.cuda.is_available() else None,
                    "device": device.type, "mixed_precision_used": use_amp, "hostname": platform.node(),
@@ -604,16 +672,24 @@ def run_finetuning(args, model_name, model, model_config, head_params, train_tra
     logger.info(f"Evaluating best model (epoch {ckpt['epoch']})")
 
     _, y_val, s_val = predict(model, val_loader, criterion, device, use_amp)
-    threshold = best_f2_threshold(y_val, s_val)
-    ckpt.update(threshold=threshold, threshold_rule=THRESHOLD_RULE)  # frozen for the real-data evaluation
+    threshold, rule_name, alternatives = validation_thresholds(y_val, s_val, args.threshold_rule, args.target_recall)
+    for name, t in alternatives.items():
+        logger.info(f"Validation threshold {t:.4f} ({name}): validation recall "
+                    f"{binary_metrics(y_val, s_val, t)['recall']:.4f}" + (" <- applied" if name == rule_name else ""))
+    # Frozen for the real-data evaluation (pipelines/evaluate_real.py), with the other rule's threshold as a secondary.
+    ckpt.update(threshold=threshold, threshold_rule=rule_name, threshold_alternatives=alternatives)
     torch.save(ckpt, output_dir / "best_model.pth")
     _, y_test, s_test = predict(model, test_loader, criterion, device, use_amp)
     results = {**data_info, "recipe": recipe, "split_sizes": split_sizes(splits),
                "best_epoch": int(ckpt["epoch"]), "selection": SELECTION_RULE,
-               "threshold_selected_on": "validation", "threshold_rule": THRESHOLD_RULE,
+               "threshold_selected_on": "validation", "threshold_rule": rule_name,
+               "threshold_alternatives": alternatives,
                "validation": binary_metrics(y_val, s_val, threshold),
                "test": {**binary_metrics(y_test, s_test, threshold), "ci95": bootstrap_ci(y_test, s_test, threshold)},
                "test_at_0.5": binary_metrics(y_test, s_test, 0.5),
+               "at_threshold_alternatives": {name: {"threshold": t, "validation": compact_metrics(y_val, s_val, t),
+                                                    "test": compact_metrics(y_test, s_test, t)}
+                                             for name, t in alternatives.items()},
                "bootstrap": bootstrap_settings()}
     with open(output_dir / "test_results.json", "w") as f:
         json.dump(results, f, indent=2)
@@ -625,11 +701,16 @@ def run_finetuning(args, model_name, model, model_config, head_params, train_tra
 
     t = results["test"]
     logger.info("=" * 80)
-    logger.info(f"TEST RESULTS (threshold {threshold:.2f}, tuned for F2 on validation; "
+    logger.info(f"TEST RESULTS (threshold {threshold:.4f}, {rule_name}; "
                 f"[95 % stratified bootstrap interval, {BOOTSTRAP_SAMPLES} resamples])")
     for key in ("recall", "specificity", "fpr", "precision", "f1", "f2", "pr_auc", "roc_auc", "acc", "prevalence"):
         logger.info(f"  {key:12s}: {t[key]:.4f}{format_ci(t['ci95'], key)}")
     logger.info(f"  confusion   : {t['confusion_matrix']}")
+    for name, a in results["at_threshold_alternatives"].items():
+        if name != rule_name:
+            a = a["test"]
+            logger.info(f"  at {name} ({a['threshold']:.4f}): recall {a['recall']:.4f}, specificity "
+                        f"{a['specificity']:.4f}, FPR {a['fpr']:.4f}, precision {a['precision']:.4f}, F1 {a['f1']:.4f}")
     for source, g in df.groupby("data_source"):
         logger.info(f"  {source}: {len(g)} samples, accuracy {100 * g['correct'].mean():.2f}%")
     logger.info("=" * 80)

@@ -108,7 +108,7 @@ from datasets.quality import dropped_counts, save_report
 from datasets.sources import add_data_arguments, collect_from_args, resolve_train_data, split_samples
 from datasets.transforms import INPUT_PRESETS, ModelInputTransform, TransformedDataset
 from models.lensnet import LensNet
-from pipelines.common import THRESHOLD_RULE, best_f2_threshold, select_device, split_sizes
+from pipelines.common import add_threshold_arguments, select_device, split_sizes, validation_thresholds
 from pipelines.load import LENSNET_RAW_TRANSFORM
 # --------------------------------------------------------------------------------------
 # Reproducibility
@@ -460,8 +460,12 @@ def parse_arguments():
     parser.add_argument('--min_recall', type=float, default=0.7, help='Minimum recall required for model selection (prevents overly conservative models)')
     parser.add_argument('--early_stop_patience', type=int, default=20, help='Epochs without improvement before early stopping (reduced from 30 to prevent overfitting)')
     parser.add_argument('--label_smoothing', type=float, default=0.1, help='Label smoothing factor (0.0-0.2, helps prevent overconfidence)')
-    
-    return parser.parse_args()
+    add_threshold_arguments(parser)  # the decision-threshold rule, as in the pipelines (decision D3)
+
+    args = parser.parse_args()
+    if not 0 < args.target_recall <= 1:
+        parser.error(f"--target_recall must be in (0, 1], got {args.target_recall}")
+    return args
     
 
 def main():
@@ -772,13 +776,15 @@ def main():
         logger.warning("No best model saved (validation criteria never met). Using final epoch model for evaluation.")
         logger.warning(f"This may indicate: (1) min_specificity={min_specificity} threshold too high, or (2) model not converging")
     
-    # The decision threshold is chosen on the validation set only (max F2, same rule as pipelines/common.py) and then
-    # frozen; the test set is scored once at that threshold and never used to pick it.
+    # The decision threshold is chosen on the validation set only (--threshold_rule, the same helper as
+    # pipelines/common.py) and then frozen; the test set is scored once at that threshold and never used to pick it.
     val_metrics_final = validate_epoch(model, val_loader, criterion, device)
     val_targets = val_metrics_final['targets']
     val_scores = val_metrics_final['scores']
-    optimal_threshold = best_f2_threshold(val_targets, val_scores)
-    logger.info(f"Decision threshold {optimal_threshold:.3f} chosen on the validation set (max F2), frozen for the test set")
+    optimal_threshold, threshold_rule, threshold_alternatives = validation_thresholds(
+        val_targets, val_scores, args.threshold_rule, args.target_recall)
+    logger.info(f"Decision threshold {optimal_threshold:.4f} chosen on the validation set ({threshold_rule}), frozen "
+                f"for the test set; all rules: {threshold_alternatives}")
 
     # Store the frozen threshold, and what pipelines/load.py needs to rebuild LensNet, in best_model.pth, so that
     # pipelines/evaluate_real.py can score the real images without the validation data.
@@ -791,7 +797,8 @@ def main():
         'transform': input_transform.config(),
         'model_state_dict': unwrapped.state_dict(),
         'threshold': float(optimal_threshold),
-        'threshold_rule': THRESHOLD_RULE,
+        'threshold_rule': threshold_rule,
+        'threshold_alternatives': threshold_alternatives,
     })
     torch.save(best_checkpoint, best_model_path)
 
@@ -849,7 +856,8 @@ def main():
         'split_sizes': split_sizes(splits),
         'optimal_threshold': float(optimal_threshold),
         'threshold_selected_on': 'validation',
-        'threshold_rule': THRESHOLD_RULE,
+        'threshold_rule': threshold_rule,
+        'threshold_alternatives': threshold_alternatives,
         'recall': float(recall),
         'specificity': float(specificity),
         'precision': float(precision),
@@ -876,7 +884,7 @@ def main():
         'data_source': test_sources,  # Add source tracking
         'true_label': test_targets,
         'predicted_label': test_preds,
-        'lens_probability': test_scores,
+        'lens_probability': np.asarray(test_scores, dtype=np.float64),  # exact scores in the CSV
         'correct': (test_targets == test_preds).astype(int)
     })
     # Add classification outcome column
@@ -910,7 +918,7 @@ def main():
         'data_source': val_sources,  # Add source tracking
         'true_label': val_targets,
         'predicted_label': val_preds,
-        'lens_probability': val_scores,
+        'lens_probability': np.asarray(val_scores, dtype=np.float64),  # exact scores in the CSV
         'correct': (val_targets == val_preds).astype(int)
     })
     val_predictions_df['outcome'] = val_predictions_df.apply(

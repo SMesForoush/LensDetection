@@ -23,6 +23,12 @@ Writes, next to the checkpoint unless --output_dir is given:
                            --test_region only. MIRAGE hosts are real DR1 pool galaxies (some are look-alikes of this
                            set) taken from the training regions, so for a MIRAGE model only this block is a fully
                            external evaluation; `overall` also holds non-lenses whose pixels it trained on.
+        threshold_alternatives     {rule name: threshold} of every threshold rule the training run computed on its
+                           validation set (decision D3: recall >= 0.90 and max F2); older checkpoints have only the
+                           applied one
+        at_threshold_alternatives  per rule: compact metrics (recall, specificity, FPR, precision, F1, confusion
+                           matrix) of overall, per_source, per_tier and held_out_region at that rule's threshold, so
+                           both rules can be reported without retraining. The blocks above use the applied threshold.
     real_roc_curve.csv, real_pr_curve.csv  ROC and PR curve points over all real images (pipelines/common.py::save_curves)
 """
 import argparse
@@ -41,8 +47,10 @@ from datasets.quality import dropped_counts, save_report  # noqa: E402
 from datasets.sources import (MODE_DATA, REAL_SOURCES, add_real_data_arguments, all_real_samples,  # noqa: E402
                               uses_mirage, uses_real)
 from pipelines.common import (BOOTSTRAP_SAMPLES, binary_metrics, bootstrap_ci, bootstrap_settings,  # noqa: E402
-                              format_ci, make_loader, predict, save_curves, save_predictions, select_device)
-from pipelines.load import frozen_threshold, load_from_checkpoint, read_checkpoint  # noqa: E402
+                              compact_metrics, format_ci, make_loader, predict, save_curves, save_predictions,
+                              select_device)
+from pipelines.load import (frozen_threshold, frozen_threshold_alternatives, load_from_checkpoint,  # noqa: E402
+                            read_checkpoint)
 
 LENS_SOURCES = ("real_lens_confident", "real_lens_calibration")
 NONLENS_SOURCES = tuple(s for s in REAL_SOURCES if s not in LENS_SOURCES)
@@ -125,6 +133,26 @@ def real_metrics(y_true, y_score, sources, threshold):
     return results
 
 
+def compact_real_metrics(y_true, y_score, sources, threshold):
+    """real_metrics at another threshold, without the bootstrap and the threshold-free metrics (for the alternatives)."""
+    sources = np.asarray(sources)
+    nonlens = np.isin(sources, NONLENS_SOURCES)
+    per_source = {}
+    for s in REAL_SOURCES:
+        m = source_metrics(y_true[sources == s], y_score[sources == s], threshold)
+        per_source[s] = {k: v for k, v in m.items() if "probability" not in k}
+    return {"overall": compact_metrics(y_true, y_score, threshold),
+            "per_source": per_source,
+            "per_tier": {tier: compact_metrics(y_true[nonlens | (sources == s)], y_score[nonlens | (sources == s)],
+                                               threshold)
+                         for tier, s in TIERS.items()}}
+
+
+def log_compact(logger, label, m):
+    logger.info(f"  {label}: recall {m['recall']:.4f}, specificity {m['specificity']:.4f}, FPR {m['fpr']:.4f}, "
+                f"precision {m['precision']:.4f}, F1 {m['f1']:.4f}")
+
+
 def main(argv=None):
     args = parse_arguments(argv)
     ckpt_path = resolve_checkpoint(args.run)
@@ -134,6 +162,7 @@ def main(argv=None):
 
     ckpt = read_checkpoint(ckpt_path)
     threshold, rule, threshold_from = frozen_threshold(ckpt, ckpt_path)
+    alternatives = frozen_threshold_alternatives(ckpt, threshold, rule)
     model, transform = load_from_checkpoint(ckpt)
     train_args = ckpt.get("args", {})
     # Runs from before --train_data existed trained on real data (the old default) unless they had no real data at all.
@@ -141,6 +170,10 @@ def main(argv=None):
     logger.info(f"Checkpoint {ckpt_path}: model '{ckpt['model_name']}', epoch {ckpt.get('epoch')}, "
                 f"trained with --train_data {train_data}")
     logger.info(f"Frozen threshold {threshold:.4f} ({rule}), read from {threshold_from}")
+    others = {name: t for name, t in alternatives.items() if name != rule}
+    if others:
+        logger.info("Also reported at the other validation thresholds: " +
+                    ", ".join(f"{t:.4f} ({name})" for name, t in others.items()))
     logger.info(f"Input transform: {transform.config()}")
     if train_data not in MODE_DATA:
         raise ValueError(f"Unknown --train_data '{train_data}' in the checkpoint")
@@ -172,6 +205,7 @@ def main(argv=None):
         "train_data": train_data, "split_seed": train_args.get("split_seed"), "seed": train_args.get("seed"),
         "external_evaluation": train_data == "prism",  # for MIRAGE: held_out_region only
         "threshold": threshold, "threshold_rule": rule, "threshold_read_from": threshold_from,
+        "threshold_alternatives": alternatives,
         "transform": transform.config(), "real_manifest": str(args.real_manifest),
         "counts": {"n": len(samples), "lenses": int(sum(labels)), "nonlenses": len(labels) - int(sum(labels)),
                    "sources": {s: sources.count(s) for s in REAL_SOURCES},
@@ -188,6 +222,12 @@ def main(argv=None):
             "counts": {"n": int(held.sum()), "lenses": int(y_true[held].sum()),
                        "sources": {s: int(np.sum(held_sources == s)) for s in REAL_SOURCES}},
             **real_metrics(y_true[held], y_score[held], held_sources, threshold)}
+    results["at_threshold_alternatives"] = {}
+    for name, t in alternatives.items():
+        block = {"threshold": t, **compact_real_metrics(y_true, y_score, sources, t)}
+        if region_split:
+            block["held_out_region"] = compact_real_metrics(y_true[held], y_score[held], held_sources, t)
+        results["at_threshold_alternatives"][name] = block
     with open(output_dir / "real_results.json", "w") as f:
         json.dump(results, f, indent=2)
     save_predictions(output_dir / "real_predictions.csv", paths, sources, y_true, y_score, threshold)
@@ -216,6 +256,13 @@ def main(argv=None):
                     f"{', external' if h['external'] else ', the real test split'}):")
         for key in ("recall", "specificity", "fpr", "precision", "roc_auc", "pr_auc", "pr_auc_random"):
             logger.info(f"  {key:14s}: {o[key]:.4f}{format_ci(o['ci95'], key)}")
+    for name, a in results["at_threshold_alternatives"].items():
+        if name == rule:
+            continue
+        logger.info(f"AT THE {name} THRESHOLD {a['threshold']:.4f} (not the applied one):")
+        log_compact(logger, "all real images", a["overall"])
+        if "held_out_region" in a:
+            log_compact(logger, "held-out region", a["held_out_region"]["overall"])
     logger.info("=" * 80)
     logger.info(f"Wrote {output_dir / 'real_results.json'}, {output_dir / 'real_predictions.csv'} and the "
                 f"real_roc_curve.csv / real_pr_curve.csv curve points")
