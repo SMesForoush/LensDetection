@@ -90,7 +90,22 @@ for d, preferred, columns in checks:
         key = PRISM_GROUP_KEY
         base = npz_scalar(f, key)
         print(f"  lens system id ('{key}', LENSDET_PRISM_GROUP_KEY) in the file: {base}")
-        if base is None:
+        if base is not None:
+            # The split groups by this key: show how many groups all lens files make and how large they are.
+            from collections import Counter
+            from concurrent.futures import ThreadPoolExecutor
+            files = sorted(Path(d).glob("*.npz"))
+            print(f"  reading '{key}' from all {len(files)} lens files ...", flush=True)
+            with ThreadPoolExecutor(16) as pool:
+                ids = list(pool.map(lambda g: npz_scalar(g, key), files))
+            n_none = sum(i is None for i in ids)
+            sizes = sorted(Counter(i for i in ids if i is not None).values(), reverse=True)
+            if sizes:
+                print(f"  {len(sizes)} groups; lenses per group: max {sizes[0]}, median {sizes[len(sizes) // 2]}, "
+                      f"{sum(s == 1 for s in sizes)} groups of one; largest {sizes[:5]}")
+            if n_none:
+                print(f"  PROBLEM: {n_none} lens files have no '{key}'; training stops on them")
+        else:
             # Metadata fields that could be the system id: values shared by several of the first lens files (the
             # variations of one system) but not by all of them.
             files = sorted(Path(d).glob("*.npz"))[:300]

@@ -103,7 +103,9 @@ set by `slurm/roihu_env.sh` as `LENSDET_PRISM_LENS_DIR` / `LENSDET_PRISM_NONLENS
 comes from a lens catalog (CSV with `filename_base`, `base_lens_id`) in the lens folder or its parent that lists the
 files, or else from `--prism_group_key` / `LENSDET_PRISM_GROUP_KEY` (default `base_lens_id`) in the `.npz`: an array,
 or a key of its JSON `metadata` (`a.b` for a nested key). A lens with neither stops the run; `slurm/setup_roihu.sh`
-lists the metadata fields that could be the system id. The image
+lists the metadata fields that could be the system id. The Roihu lenses have no `base_lens_id`, so
+`slurm/roihu_env.sh` groups them by their TNG lens galaxy (`tng_lens.halo_id`): lenses built on one lens galaxy share a
+split. The image
 is `image_final` (the observed image: noise, lens, sources and field; else `image`, `img`, ..., or the only 3-D array
 with 4 bands; `LENSDET_NPZ_KEY` names another outright), and cutouts larger
 than 300 × 300 (the 400-pixel non-lenses) are centre-cropped. `slurm/setup_roihu.sh` prints each folder's arrays and
