@@ -1,4 +1,4 @@
-"""Find corrupted .npy cutouts before training, so they are dropped from the sample list instead of reaching the model.
+"""Find corrupted .npy / .npz cutouts before training, so they are dropped from the sample list instead of reaching the model.
 
 A file is dropped when it
 - cannot be loaded (`load_error`),
@@ -29,6 +29,97 @@ FALLBACK_CACHE_DIR = Path.home() / ".cache" / "lensdetection" / "file_qc"
 N_WORKERS = min(8, os.cpu_count() or 1)
 
 
+# Array names tried, in order, for the image in an .npz cutout. PRISM's unified_npz files hold several 4-band images
+# (image_final, image_final_clean, image_lens_only, ...); image_final is the observed one, with noise, lens, sources and
+# field galaxies, so it is the one a detector sees. LENSDET_NPZ_KEY names another outright. Without a match, the one 3-D
+# array with a 4-band axis is taken.
+NPZ_IMAGE_KEYS = ("image_final", "image", "images", "img", "cutout", "data", "x", "stack", "arr_0")
+_npz_key_of = {}  # tuple of an .npz file's array names -> the image's name, so the choice is made once per layout
+
+
+def npz_image_key(npz, path=""):
+    """Name of the image array in an open .npz file."""
+    names = tuple(npz.files)
+    if names in _npz_key_of:
+        return _npz_key_of[names]
+    wanted = os.environ.get("LENSDET_NPZ_KEY")
+    if wanted:
+        if wanted not in names:
+            raise KeyError(f"{path}: no array '{wanted}' (LENSDET_NPZ_KEY); it has {list(names)}")
+        key = wanted
+    else:
+        key = next((k for k in NPZ_IMAGE_KEYS if k in names), None)
+        if key is None:
+            shapes = {k: npz[k].shape for k in names}
+            images = [k for k, s in shapes.items() if len(s) == 3 and TARGET_SHAPE[0] in (s[0], s[-1])]
+            if len(images) != 1:
+                raise KeyError(f"{path}: cannot tell which array is the image among {shapes}; set LENSDET_NPZ_KEY")
+            key = images[0]
+    _npz_key_of[names] = key
+    return key
+
+
+def load_array(path):
+    """The cutout in `path` as an array: an .npy file memory-mapped, or the image array of an .npz file."""
+    if str(path).endswith(".npz"):
+        with np.load(path) as npz:
+            return npz[npz_image_key(npz, path)]
+    return np.load(path, mmap_mode="r")
+
+
+def npz_metadata(path):
+    """The `metadata` entry of an .npz file (PRISM stores a JSON string there) as a dict; {} if absent or unreadable."""
+    with np.load(path) as npz:
+        if "metadata" not in npz.files:
+            return {}
+        raw = npz["metadata"]
+    raw = raw.item() if raw.size == 1 else None
+    if isinstance(raw, bytes):
+        raw = raw.decode()
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str):
+        return {}
+    try:
+        meta = json.loads(raw)
+    except ValueError:
+        import ast
+        try:
+            meta = ast.literal_eval(raw)
+        except (ValueError, SyntaxError):
+            return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _find_key(tree, key):
+    """Every value stored under `key` anywhere in nested dicts/lists."""
+    if isinstance(tree, dict):
+        hits = [tree[key]] if key in tree else []
+        return hits + [h for k, v in tree.items() if k != key for h in _find_key(v, key)]
+    if isinstance(tree, list):
+        return [h for v in tree for h in _find_key(v, key)]
+    return []
+
+
+def npz_scalar(path, key):
+    """A scalar stored with the image in an .npz file (e.g. base_lens_id): an array of that name, else that key in the
+    file's metadata: 'a.b' is a nested path, a plain name is found at any depth if it has one value there. None if
+    neither has it."""
+    with np.load(path) as npz:
+        if key in npz.files:
+            value = npz[key]
+            return value.item() if value.size == 1 else None
+    meta = npz_metadata(path)
+    if "." in key:  # a path into nested metadata, e.g. lens.system_id
+        for part in key.split("."):
+            meta = meta.get(part) if isinstance(meta, dict) else None
+        hits = [meta] if meta is not None else []
+    else:
+        hits = _find_key(meta, key)
+    hits = {repr(h): h for h in hits if isinstance(h, (int, float, str))}
+    return next(iter(hits.values())) if len(hits) == 1 else None
+
+
 def to_target_shape(data, target_shape=TARGET_SHAPE):
     """Bring a cutout to (C, H, W): channels-last is transposed, a flat array of the right size reshaped, other spatial
     sizes centre-cropped or zero-padded. Raises ValueError when that is impossible."""
@@ -54,8 +145,8 @@ def to_target_shape(data, target_shape=TARGET_SHAPE):
 def measure_file(path):
     """{'error': None | 'load_error: ...' | 'bad_shape: ...', 'invalid_frac': float, 'all_zero': bool} for one file."""
     try:
-        data = np.load(path, mmap_mode="r").astype(np.float32)
-    except Exception as e:  # unreadable, truncated, not an .npy file, ...
+        data = load_array(path).astype(np.float32)
+    except Exception as e:  # unreadable, truncated, not an .npy/.npz file, no image array, ...
         return {"error": f"load_error: {type(e).__name__}: {e}", "invalid_frac": 0.0, "all_zero": False}
     try:
         data = to_target_shape(data)

@@ -6,15 +6,16 @@ default to the laptop (`datasets/sources.py`), so laptop runs need no path argum
 
 | Data | Default | Argument |
 |---|---|---|
-| PRISM | `~/aalto/thesis/prism/out/prism` | `--prism_dir` |
+| PRISM | `~/aalto/thesis/prism/out/prism` (on Roihu: two `.npz` folders, below) | `--prism_dir`, or `--prism_lens_dir` + `--prism_nonlens_dir` |
 | Real look-alikes and non-lenses | `~/aalto/thesis/LensDetection/cosmos_data` | `--cosmos_root` |
 | Real COWLS lenses | `~/aalto/thesis/LensDetection/mock-lens-modeling/real_cowls_lenses` | `--real_lens_dir` |
 
 The defaults are anchored at the home directory, so a git worktree of the repo reads the same (git-ignored) data as the
 main checkout. The lens default applies only while `--cosmos_root` is the default: with a `--cosmos_root` of your own,
 the lenses are read from it too, unless `--real_lens_dir` is given. On another machine, set the defaults in the
-environment instead: `LENSDET_PRISM_DIR`, `LENSDET_COSMOS_ROOT` and, if the lenses are not under that root,
-`LENSDET_REAL_LENS_DIR` (on Roihu, `slurm/roihu_env.sh` sets them). Arguments still win over the environment.
+environment instead: `LENSDET_PRISM_LENS_DIR` + `LENSDET_PRISM_NONLENS_DIR` (or `LENSDET_PRISM_DIR`),
+`LENSDET_COSMOS_ROOT` and, if the lenses are not under that root, `LENSDET_REAL_LENS_DIR` (on Roihu,
+`slurm/roihu_env.sh` sets them). Arguments still win over the environment.
 
 ## Data and training from scratch
 
@@ -94,6 +95,21 @@ in the same split. Non-lenses are split 70/15/15 within each `nonlens_mode`. The
 (default 42), not `--seed`, so repeated runs see the same split: 2,801 / 600 / 599 images (1,400 / 300 / 300
 lenses from 56 / 12 / 12 lens systems) at split seed 42. `--val_region` and `--test_region` are unused with
 `--train_data prism`. `--mock_data_dir` is accepted as another name for `--prism_dir`.
+
+On Roihu the PRISM data are two folders of `.npz` files instead, which take precedence over `--prism_dir`:
+`--prism_lens_dir` (every file label 1; `/scratch/ituomine/COSMOS-WEB-LENS/prism_jwst_cosmosweb_v5/unified_npz`) and
+`--prism_nonlens_dir` (every file label 0; `/scratch/ituomine/COSMOS-WEB-LENS/prism_jwst_nonlens_8k_400px/unified_npz`),
+set by `slurm/roihu_env.sh` as `LENSDET_PRISM_LENS_DIR` / `LENSDET_PRISM_NONLENS_DIR`. Each lens's `base_lens_id`
+comes from a lens catalog (CSV with `filename_base`, `base_lens_id`) in the lens folder or its parent that lists the
+files, or else from `--prism_group_key` / `LENSDET_PRISM_GROUP_KEY` (default `base_lens_id`) in the `.npz`: an array,
+or a key of its JSON `metadata` (`a.b` for a nested key). A lens with neither stops the run; `slurm/setup_roihu.sh`
+lists the metadata fields that could be the system id. The Roihu lenses have no `base_lens_id`, so
+`slurm/roihu_env.sh` groups them by their TNG lens galaxy (`tng_lens.halo_id`): lenses built on one lens galaxy share a
+split. The image
+is `image_final` (the observed image: noise, lens, sources and field; else `image`, `img`, ..., or the only 3-D array
+with 4 bands; `LENSDET_NPZ_KEY` names another outright), and cutouts larger
+than 300 × 300 (the 400-pixel non-lenses) are centre-cropped. `slurm/setup_roihu.sh` prints each folder's arrays and
+the one picked.
 
 ```bash
 python -m pipelines.lensnet --output_dir results/lensnet_prism --gpu              # PRISM only (default)

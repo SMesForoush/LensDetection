@@ -31,7 +31,7 @@ from torch.utils.data import Dataset, DataLoader
 import torch.nn.functional as F
 import random
 
-from datasets.quality import CORRUPTION_THRESHOLD, TARGET_SHAPE, to_target_shape
+from datasets.quality import CORRUPTION_THRESHOLD, TARGET_SHAPE, load_array, to_target_shape
 
 
 class LensDatasetMemoryEfficient(Dataset):
@@ -44,7 +44,7 @@ class LensDatasetMemoryEfficient(Dataset):
     than `corruption_threshold` invalid pixels raises a RuntimeError instead of becoming an all-zero image.
     
     Args:
-        file_paths: List of paths to .npy files
+        file_paths: List of paths to .npy / .npz files
         labels: Corresponding labels (0=non-lens, 1=lens)
         corruption_threshold: Maximum fraction of invalid pixels that is inpainted; more raises (default: 0.5)
         inpainting_method: Method for replacing invalid pixels ('gaussian_weighted' or 'mean')
@@ -224,7 +224,7 @@ class LensDatasetMemoryEfficient(Dataset):
 
         try:
             # Load data as float32 - no normalization applied
-            data = to_target_shape(np.load(path, mmap_mode='r').astype(np.float32), TARGET_SHAPE)
+            data = to_target_shape(load_array(path).astype(np.float32), TARGET_SHAPE)
         except Exception as e:
             raise RuntimeError(f"Cannot load {path}: {type(e).__name__}: {e}. Corrupted files should be dropped "
                                f"before training (datasets/quality.py).") from e

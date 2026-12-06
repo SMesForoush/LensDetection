@@ -26,6 +26,15 @@ else
 fi
 
 export LENSDET_PRISM_DIR="${LENSDET_PRISM_DIR:-$LENSDET_PROJECT_DIR/prism_jwst_cosmosweb_v5}"
+# The PRISM data the runs use: lenses and non-lenses in two folders of .npz files. These take precedence over
+# LENSDET_PRISM_DIR; set both to "" before sourcing to fall back to it.
+export LENSDET_PRISM_LENS_DIR="${LENSDET_PRISM_LENS_DIR-$LENSDET_PROJECT_DIR/prism_jwst_cosmosweb_v5/unified_npz}"
+export LENSDET_PRISM_NONLENS_DIR="${LENSDET_PRISM_NONLENS_DIR-$LENSDET_PROJECT_DIR/prism_jwst_nonlens_8k_400px/unified_npz}"
+# Metadata key of the lens .npz files whose value groups lenses for the split: lenses sharing it always land in the same
+# split. The unified_npz lenses have no base_lens_id; each is built on a TNG lens galaxy (tng_lens.halo_id), so lenses
+# that reuse one lens galaxy stay together and no test lens shows a galaxy the model was trained on.
+# slurm/setup_roihu.sh prints how many groups this gives.
+export LENSDET_PRISM_GROUP_KEY="${LENSDET_PRISM_GROUP_KEY:-tng_lens.halo_id}"
 export LENSDET_COSMOS_ROOT="${LENSDET_COSMOS_ROOT:-$LENSDET_PROJECT_DIR/mock-lens-modeling}"  # all four real sources
 export PYTHON="${PYTHON:-python3}"          # the interpreter scripts/run_seeds.sh uses
 export HF_HUB_OFFLINE=1                     # compute nodes have no internet; weights come from weights/

@@ -44,6 +44,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from datasets.quality import load_array  # noqa: E402
 from datasets.sources import add_real_data_arguments, real_dirs, real_samples  # noqa: E402
 
 BANDS = ("F115W", "F150W", "F277W", "F444W")  # channels 0-3
@@ -231,7 +232,7 @@ def band_image(x, softening, percentile):
 
 
 def load_cutout(path, crop):
-    x = np.nan_to_num(np.load(path).astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    x = np.nan_to_num(load_array(path).astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0)
     if x.ndim != 3 or x.shape[0] != len(BANDS):
         raise ValueError(f"{path}: expected shape (4, H, W), got {x.shape}")
     if crop and crop < min(x.shape[1:]):
