@@ -2,7 +2,7 @@
 run discovery, the real-image subsets and the metrics.
 
 Not a script. Imported by scripts/domain_stats.py, plot_training_curves.py, plot_score_distributions.py,
-plot_examples.py, compare_models.py and plot_configurations.py.
+plot_examples.py, compare_models.py, plot_configurations.py and error_analysis.py.
 
 Style: PDF via matplotlib's Agg backend, a Times-like serif (STIX, which ships with matplotlib, close to the thesis'
 newtx fonts), 8-9 pt text, TrueType fonts embedded (pdf.fonttype 42), figure width = the thesis text width (142 mm,
