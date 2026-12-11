@@ -370,6 +370,11 @@ score shown), an empty `coding_sheet.csv` (id, source, error type, `p_lens_<mode
 secondary category, notes; hide the score columns while coding), `error_categories.csv`, `sample.csv`,
 `selected_runs.csv`, and the cross-model overlap over all errors as `overlap_table.csv` (made by all models vs by only
 one) and `error_overlap.csv` (per image). `--skip_gallery` writes the tables without reading any image.
+`--subset test_region` keeps only the real images of each run's test region (the `held_out_region` images, the only
+external ones for runs trained on MIRAGE or real data): the median seed is then picked by the held-out ROC-AUC and the
+FP/FN come from that region only, and the subset and region are recorded (`error_analysis.json`, a `region` column).
+The default is `test_region` when any run was trained on MIRAGE or real data, else `all` (the old behaviour, e.g. for
+the PRISM-only E19 runs).
 
 ### Notes on the pretrained models
 

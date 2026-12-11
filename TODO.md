@@ -80,7 +80,7 @@ set of `real_results.json`, the only fully external real set for a MIRAGE model.
 | `datasets/quality.py` | Finds corrupted files (unreadable, wrong shape, > 50 % NaN/inf, all zero) before training, cached per data directory in `file_qc.json` (C14). |
 | `pipelines/evaluate_real.py` | C8: scores all real images with a checkpoint at its frozen validation threshold and writes `real_predictions.csv` + `real_results.json` (with bootstrap `ci95`, C15) + `real_{roc,pr}_curve.csv`. For runs trained on MIRAGE or real data it adds `held_out_region`: the same blocks over the real images of the run's `--test_region` only (#25). It also reports compact metrics at every stored threshold rule (`at_threshold_alternatives`, D3). |
 | `scripts/run_seeds.sh`, `scripts/aggregate_runs.py` | C16: train models × seeds into `results/<model>/seed_<s>/` (resumable), then mean ± sd per model and set as CSV and LaTeX `tabular`. Sets: `mirage_test`, `prism_test`, `real`, `real_confident`, `real_calibration`, `real_heldout`, `real_heldout_confident` (the last two from `held_out_region`). `--threshold_rule <name>` aggregates at another stored threshold (D3). |
-| `scripts/error_analysis.py` | C17: picks the median-ROC-AUC seed per architecture, samples its real-data FP/FN, renders a blind gallery and writes an empty coding sheet plus the cross-model overlap table. |
+| `scripts/error_analysis.py` | C17: picks the median-ROC-AUC seed per architecture, samples its real-data FP/FN, renders a blind gallery and writes an empty coding sheet plus the cross-model overlap table. `--subset test_region` (the default for MIRAGE/real-trained runs) restricts the choice and the errors to each run's held-out test region. |
 | `datasets/base.py` | `LensDatasetMemoryEfficient`: loads `.npy`, pads or crops to 4×300×300, inpaints NaN/inf, clips at ±10× the 99.9th percentile of \|x\|. |
 | `datasets/transforms.py` | `ModelInputTransform`: band selection → resize → intensity scaling (`unit_asinh`, `unit_linear`, `teglie`, `zscale`, `none`) → optional ImageNet norm → optional D4 augmentation. `ModelInputTransform.thesis_default()` is the shared D4 input (`--input_preset thesis`, default; C9). |
 | `pipelines/common.py` | Shared runner `run_finetuning`, plus `binary_metrics` (with FPR and prevalence), `bootstrap_ci` and `save_curves` (C15), the threshold rules (`validation_thresholds`: `recall_target_threshold`, `best_f2_threshold`; D3), `save_predictions` and `build_arg_parser`, whose defaults are the thesis training recipe (C13); `parse_args_with_recipe` switches pretrained runs to `FINETUNE_RECIPE`. |
@@ -441,6 +441,10 @@ R29 config-aware real evaluation (mostly done in #25) ──► E29 training-dat
   5. Write a coding-sheet CSV with columns: object id, source, error type, p(lens) per model, primary category,
      secondary category, notes.
   6. Write a cross-model overlap table (errors made by all models vs errors made by only one).
+  - Added after #25: `--subset {all,test_region}`. For runs trained on MIRAGE or real data (the final runs) only the
+    real images of the run's test region are external, so `test_region` (their default) picks the median seed by the
+    `held_out_region` ROC-AUC and takes the FP/FN from that region only; `all` (default for PRISM-only runs) is the
+    original behaviour. The subset and region are written to `error_analysis.json` and a `region` column.
 
   Provisional categories:
   - FP: spiral/ring structure; interacting/merging; neighbouring objects; artefacts; ambiguous; other
@@ -509,7 +513,9 @@ R29 config-aware real evaluation (mostly done in #25) ──► E29 training-dat
 
 ### E21. Error analysis
 - **Status:** in progress. `scripts/error_analysis.py results/e19 --output_dir results/e19_error_analysis` has run
-  (708 gallery images, empty coding sheet, overlap table). The manual coding is still open.
+  (708 gallery images, empty coding sheet, overlap table). The manual coding is still open. For the final MIRAGE
+  runs, run it on the Roihu results with the default `--subset test_region` (errors of the held-out region only; on the
+  E19 pilot that is region 0: 940 images, 48 lenses, 400 sampled images) and code that sheet.
 - **Depends on:** E20, C17
 - **To do:** code the sampled FP and FN with the C17 sheet. Optionally have the supervisor code a random 20 % blind and
   report agreement. Present the results as descriptive counts plus 2–4 example cutouts per major category.

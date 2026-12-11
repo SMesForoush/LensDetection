@@ -7,11 +7,25 @@ Input: run directories scored by pipelines/evaluate_real.py, i.e. holding real_p
 Each positional argument is such a directory, or a folder searched recursively for them (e.g. results/ with the
 results/<model>/seed_<s>/ layout). Runs are grouped into architectures by the `model_name` in real_results.json.
 
+Which real images (--subset):
+  all          every real image. External only for runs trained on PRISM alone (real_results.json
+               `external_evaluation` true), e.g. the E19/E20 laptop pilot.
+  test_region  only the real images of each run's sky test region (training's --test_region, read from
+               real_results.json `held_out_region`, else system_info.json; default 0): the images of
+               pipelines/evaluate_real.py's `held_out_region` block. Models trained on MIRAGE (whose hosts are real
+               pool galaxies of the training regions) or on real images have seen the other regions, so only this
+               subset is external for them.
+  Default: test_region if any run was trained on MIRAGE or real data (its real_results.json has a `held_out_region`
+  block or `external_evaluation` false), else all; the log says which and why. Rows are mapped to sky regions through
+  the real manifest (scripts/thesis_plots.py subset_real). --subset all reproduces the behaviour before the option.
+
 Procedure (fixed before any real-data error is looked at):
-  1. Choose the runs. Per architecture, the run whose real-data ROC-AUC is the median over its seeds. With an even
-     number of seeds, the lower of the two middle runs (ties broken by seed). Only the chosen runs are used below.
-  2. Extract the errors at the frozen threshold, i.e. the `outcome` column of real_predictions.csv: false positives
-     (FP, a non-lens scored as a lens) and false negatives (FN, a lens that was missed).
+  1. Choose the runs. Per architecture, the run whose ROC-AUC on the subset is the median over its seeds (all: the
+     real-data ROC-AUC; test_region: the `held_out_region` ROC-AUC, or, for a run without that block, the ROC-AUC
+     computed from its predictions on the test region). With an even number of seeds, the lower of the two middle
+     runs (ties broken by seed). Only the chosen runs are used below.
+  2. Extract the errors at the frozen threshold, i.e. the `outcome` column of real_predictions.csv, on the subset's
+     images only: false positives (FP, a non-lens scored as a lens) and false negatives (FN, a lens that was missed).
   3. Sample. All FN. All FP if there are at most --max_fp (150); otherwise --max_fp of them, drawn with --sample_seed
      and stratified by source (lookalike / real_nonlens), proportional to each source's share of the FP.
   4. Render a gallery: for every sampled image, an asinh RGB composite (Lupton et al. 2004; R = F444W, G = F277W,
@@ -21,7 +35,8 @@ Procedure (fixed before any real-data error is looked at):
      architecture vs by only one.
 
 Writes to --output_dir:
-    selected_runs.csv      every run found, its real-data ROC-AUC and whether it was chosen
+    selected_runs.csv      every run found, its real-data ROC-AUC and whether it was chosen (test_region: also its
+                           test region, images and lenses there, and the held-out ROC-AUC the choice used)
     sample.csv             (model, object_id, source, error_type): which images each architecture's sample holds,
                            for the per-architecture counts
     coding_sheet.csv       object_id, source, error_type, p_lens_<model> for every architecture, primary_category,
@@ -31,7 +46,9 @@ Writes to --output_dir:
     gallery/<FP|FN>/<object_id>.png
     error_overlap.csv      one row per image that any chosen run got wrong: which architectures got it wrong
     overlap_table.csv      per error type: distinct errors, made by all architectures, by only <model>, by k of N
-    error_analysis.json    the settings, chosen runs and counts
+    error_analysis.json    the settings, the subset (and why), the chosen runs (test_region: with their region) and
+                           the counts
+With --subset test_region, sample.csv, coding_sheet.csv and error_overlap.csv also get a `region` column.
 """
 import argparse
 import json
@@ -43,13 +60,16 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from datasets.quality import load_array  # noqa: E402
 from datasets.sources import add_real_data_arguments, real_dirs, real_samples  # noqa: E402
+import thesis_plots as tp  # noqa: E402
 
 BANDS = ("F115W", "F150W", "F277W", "F444W")  # channels 0-3
 ARCSEC_PER_PX = 0.03
 ERROR_TYPES = ("FN", "FP")
+SUBSETS = ("all", "test_region")
 CATEGORIES = [  # (error type, category, typical appearance): methodology.tex, tab:method-error-categories
     ("FP", "spiral/ring structure", "Spiral arms, star-forming rings or tidal shells curving around a bulge"),
     ("FP", "interacting/merging", "Tidal tails or bridges, or a close pair that mimics a counter-image"),
@@ -75,6 +95,9 @@ def parse_arguments(argv=None):
     p.add_argument("--output_dir", default="results/error_analysis")
     p.add_argument("--max_fp", type=int, default=150, help="Most false positives sampled per architecture")
     p.add_argument("--sample_seed", type=int, default=42, help="Seed of the false-positive sample")
+    p.add_argument("--subset", choices=SUBSETS, default=None,
+                   help="Real images to analyse: all, or test_region (each run's held-out sky region). Default: "
+                        "test_region if any run was trained on MIRAGE or real data, else all")
     g = p.add_argument_group("gallery")
     g.add_argument("--skip_gallery", action="store_true", help="Write the tables only (no image files needed)")
     g.add_argument("--crop", type=int, default=0, help="Show only the central N x N pixels (0: the whole cutout)")
@@ -120,11 +143,51 @@ def read_run(run):
             "train_data": r.get("train_data"), "external_evaluation": r.get("external_evaluation"), "run": str(run)}
 
 
-def choose_median_runs(runs):
-    """All runs with a `chosen` column: per model, the (lower) median run by real-data ROC-AUC."""
-    df = pd.DataFrame([read_run(r) for r in runs])
+def default_subset(runs):
+    """(subset, reason): test_region if any run was trained on MIRAGE or real data (a held_out_region block, or
+    external_evaluation false), else all."""
+    inside = []
+    for run in runs:
+        with open(Path(run) / "real_results.json") as f:
+            r = json.load(f)
+        if "held_out_region" in r or r.get("external_evaluation") is False:
+            inside.append(f"{r.get('model_name')} seed {r.get('seed')} ({r.get('train_data')})")
+    if inside:
+        return "test_region", (f"{len(inside)} of {len(runs)} runs were trained on MIRAGE or real data, so only the "
+                               f"real images of their test region are external: " + ", ".join(inside))
+    return "all", (f"all {len(runs)} runs were trained on PRISM only (no held_out_region, external_evaluation true), "
+                   f"so every real image is external")
+
+
+def read_heldout_run(run, ids, manifest):
+    """read_run() plus the run's test region, image and lens counts there and its held-out ROC-AUC (real_results.json
+    `held_out_region`, else computed from the predictions), and the predictions on the test region with a `region`
+    column (scripts/thesis_plots.py subset_real; regions from the real manifest by file name)."""
+    r = read_run(run)
+    with open(Path(run) / "real_results.json") as f:
+        held = json.load(f).get("held_out_region") or {}
+    region = tp.run_info(run)["test_region"]  # held_out_region, else system_info.json arguments, else 0
+    P = read_predictions(run, r["threshold"], ids)
+    P["region"] = P["file_path"].map(lambda f: Path(f).name).map(manifest["region"])
+    H = tp.subset_real(P, "test_region", region)
+    if H.empty or H["true_label"].nunique() < 2:
+        raise ValueError(f"{run}: test region {region} has {len(H)} real predictions, not both classes")
+    computed = tp.binary_metrics(H["true_label"], H["lens_probability"])["roc_auc"]
+    stored = (held.get("overall") or {}).get("roc_auc")
+    if stored is not None and abs(stored - computed) > 1e-6:
+        logger.warning(f"{run}: held_out_region ROC-AUC {stored:.6f}, but {computed:.6f} from real_predictions.csv")
+    return {**r, "test_region": region, "heldout_n": len(H), "heldout_lenses": int(H["true_label"].sum()),
+            "heldout_roc_auc": computed if stored is None else stored,
+            "heldout_auc_from": "predictions" if stored is None else "held_out_region",
+            "heldout_external": held.get("external")}, H
+
+
+def choose_median_runs(runs, key="roc_auc"):
+    """All runs with a `chosen` column: per model, the (lower) median run by `key` (default the real-data ROC-AUC).
+    `runs`: run directories, or a DataFrame of read_run() rows."""
+    df = runs.copy() if isinstance(runs, pd.DataFrame) else pd.DataFrame([read_run(r) for r in runs])
     df["seed_sort"] = pd.to_numeric(df["seed"], errors="coerce")
-    df = df.sort_values(["model", "roc_auc", "seed_sort", "run"]).reset_index(drop=True)
+    df = df.sort_values(["model", key, "seed_sort", "run"]).reset_index(drop=True)
     df["chosen"] = False
     for model, g in df.groupby("model", sort=True):
         df.loc[g.index[(len(g) - 1) // 2], "chosen"] = True
@@ -134,7 +197,11 @@ def choose_median_runs(runs):
         for col in ("train_data", "threshold_rule"):
             if g[col].nunique(dropna=False) > 1:
                 logger.warning(f"{model}: runs differ in {col} ({g[col].tolist()})")
-        if not g["external_evaluation"].fillna(False).all():
+        if key == "heldout_roc_auc":
+            if g["heldout_external"].eq(False).any():
+                logger.warning(f"{model}: some runs were trained on real images (held_out_region external false); "
+                               f"their test region is held out, but they saw real images of the other regions")
+        elif not g["external_evaluation"].fillna(False).all():
             logger.warning(f"{model}: some runs were not trained on PRISM only, so their real-data errors are not "
                            f"an external evaluation")
     return df.drop(columns="seed_sort")
@@ -300,19 +367,48 @@ def main(argv=None):
     out = Path(args.output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
+    # Which real images
+    run_dirs = find_runs(args.runs)
+    auto_subset, why = default_subset(run_dirs)
+    subset = args.subset or auto_subset
+    logger.info(f"Subset: {subset} " + (f"(default: {why})" if not args.subset else
+                                        f"(given with --subset; the default would be {auto_subset}: {why})"))
+    if subset == "all" and auto_subset == "test_region":
+        logger.warning("--subset all: for runs trained on MIRAGE or real data, the real images outside their test "
+                       "region are not an external evaluation")
+    ids = manifest_ids(args.real_manifest)
+
     # 1. One run per architecture
-    runs = choose_median_runs(find_runs(args.runs))
+    if subset == "all":
+        runs = choose_median_runs(run_dirs)
+        key, key_name, heldout = "roc_auc", "ROC-AUC", {}
+    else:
+        manifest = tp.read_manifest(args.real_manifest)
+        rows, heldout = [], {}
+        for run in run_dirs:
+            row, heldout[str(run)] = read_heldout_run(run, ids, manifest)
+            rows.append(row)
+        runs = choose_median_runs(pd.DataFrame(rows), key="heldout_roc_auc")
+        key, key_name = "heldout_roc_auc", "held-out ROC-AUC"
+        if runs["test_region"].nunique() > 1:
+            logger.warning(f"The runs have different test regions {sorted(runs['test_region'].unique())}: each "
+                           f"architecture's errors come from its own region, so the overlap compares different images")
     runs.to_csv(out / "selected_runs.csv", index=False)
     chosen = runs[runs["chosen"]].set_index("model")
     models = list(chosen.index)
     for model, g in runs.groupby("model"):
         c = chosen.loc[model]
-        logger.info(f"{model}: {len(g)} run(s), ROC-AUC {sorted(round(v, 4) for v in g['roc_auc'])}; "
-                    f"chosen seed {c['seed']} (ROC-AUC {c['roc_auc']:.4f}): {c['run']}")
+        where = "" if subset == "all" else \
+            f"; test region {c['test_region']}: {c['heldout_n']} images, {c['heldout_lenses']} lenses"
+        logger.info(f"{model}: {len(g)} run(s), {key_name} {sorted(round(v, 4) for v in g[key])}; "
+                    f"chosen seed {c['seed']} ({key_name} {c[key]:.4f}{where}): {c['run']}")
 
-    # 2. Errors at the frozen threshold, 3. sample
-    ids = manifest_ids(args.real_manifest)
-    preds = {m: read_predictions(chosen.loc[m, "run"], chosen.loc[m, "threshold"], ids) for m in models}
+    # 2. Errors at the frozen threshold (on the subset's images), 3. sample
+    if subset == "all":
+        preds = {m: read_predictions(chosen.loc[m, "run"], chosen.loc[m, "threshold"], ids) for m in models}
+    else:
+        preds = {m: heldout[chosen.loc[m, "run"]] for m in models}
+    region_col = [] if subset == "all" else ["region"]
     samples, counts = [], {}
     for m in models:
         errors = preds[m][preds[m]["outcome"].isin(ERROR_TYPES)]
@@ -324,23 +420,27 @@ def main(argv=None):
         logger.info(f"{m}: {len(errors)} errors ({counts[m]['FN']['errors']} FN, {counts[m]['FP']['errors']} FP); "
                     f"sampled {len(sample)}")
     sample = pd.concat(samples).rename(columns={"outcome": "error_type"})
-    sample[["model", "object_id", "source", "error_type"]].to_csv(out / "sample.csv", index=False)
+    for m in models if region_col else []:
+        if (sample.loc[sample["model"] == m, "region"] != chosen.loc[m, "test_region"]).any():
+            raise RuntimeError(f"{m}: sampled errors outside test region {chosen.loc[m, 'test_region']}")
+    sample[["model", "object_id", "source", "error_type", *region_col]].to_csv(out / "sample.csv", index=False)
 
     # Scores of every model for every image
     scores = pd.concat({m: p.set_index("object_id")["lens_probability"] for m, p in preds.items()}, axis=1)
     scores.columns = [f"p_lens_{m}" for m in scores.columns]
-    meta = pd.concat([p.set_index("object_id")[["source", "true_label"]] for p in preds.values()])
+    meta = pd.concat([p.set_index("object_id")[["source", "true_label", *region_col]] for p in preds.values()])
     meta = meta[~meta.index.duplicated()]
 
     # 5. Coding sheet: one row per sampled image
     sheet = (sample.groupby("object_id")
              .agg(source=("source", "first"), error_type=("error_type", "first"),
+                  **{c: (c, "first") for c in region_col},
                   sampled_by=("model", lambda s: ";".join(sorted(s))))
              .join(scores.round(4)).reset_index().sort_values(["error_type", "source", "object_id"]))
     sheet["primary_category"] = sheet["secondary_category"] = sheet["notes"] = ""
     sheet["gallery_png"] = [f"gallery/{t}/{i}.png" for t, i in zip(sheet["error_type"], sheet["object_id"])]
     sheet = sheet[["object_id", "source", "error_type", *scores.columns, "primary_category", "secondary_category",
-                   "notes", "sampled_by", "gallery_png"]]
+                   "notes", "sampled_by", "gallery_png", *region_col]]
     sheet.to_csv(out / "coding_sheet.csv", index=False)
     pd.DataFrame(CATEGORIES, columns=["error_type", "category", "typical_appearance"]).to_csv(
         out / "error_categories.csv", index=False)
@@ -359,7 +459,8 @@ def main(argv=None):
     overlap.drop(columns="true_label").to_csv(out / "error_overlap.csv", index=False)
     table = overlap_table(overlap, models)
     table.to_csv(out / "overlap_table.csv", index=False)
-    logger.info("Cross-model overlap (all errors of the chosen runs):\n" + table.to_string(index=False))
+    logger.info(f"Cross-model overlap (all errors of the chosen runs, subset {subset}):\n" +
+                table.to_string(index=False))
 
     # 4. Gallery
     rendered = 0
@@ -378,8 +479,14 @@ def main(argv=None):
         "settings": {"max_fp": args.max_fp, "sample_seed": args.sample_seed, "crop": args.crop,
                      "softening": args.softening,
                      "white_percentile": args.white_percentile, "real_manifest": str(args.real_manifest)},
-        "selection_rule": "per model, the run with the median real-data ROC-AUC (lower median for an even count)",
-        "chosen_runs": chosen.reset_index()[["model", "seed", "roc_auc", "threshold", "run"]].to_dict("records"),
+        "subset": subset, "subset_default": auto_subset, "subset_reason": why,
+        "selection_rule": "per model, the run with the median real-data ROC-AUC (lower median for an even count)"
+        if subset == "all" else "per model, the run with the median held-out (test-region) real-data ROC-AUC "
+                                "(lower median for an even count); errors from the test region's real images only",
+        "chosen_runs": chosen.reset_index()[
+            ["model", "seed", "roc_auc", "threshold", "run"] +
+            ([] if subset == "all" else ["test_region", "heldout_n", "heldout_lenses", "heldout_roc_auc",
+                                         "heldout_auc_from"])].to_dict("records"),
         "counts": counts,
         "coding_sheet_rows": int(len(sheet)), "gallery_pngs": rendered,
         "overlap": {t: dict(zip(g["group"], g["count"].astype(int))) for t, g in table.groupby("error_type")},
