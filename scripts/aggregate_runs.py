@@ -22,9 +22,14 @@ Evaluation sets (one row block each):
     real_heldout_confident  confident real lenses + all real non-lenses of that region
 Metrics: the threshold-free ROC-AUC and PR-AUC, the PR-AUC of a random classifier (= prevalence), and recall,
 specificity, FPR, precision, F1, F2 and accuracy at the frozen threshold, plus the threshold and the best epoch.
+The frozen threshold is the one the run applied (its `threshold_rule`, decision D3). --threshold_rule NAME takes the
+thresholded metrics at another rule's validation threshold instead, from `at_threshold_alternatives` (recall,
+specificity, FPR, precision, F1 and the threshold; no F2 or accuracy). Runs that lack that rule (those from before D3)
+keep only their threshold-free metrics.
 
 Writes to --output_dir (default <first input>/aggregate):
-    runs.csv          one row per run: directory, model, seed, split seed, train data, which result files it has
+    runs.csv          one row per run: directory, model, seed, split seed, train data, threshold rule (applied and
+                      used here), which result files it has
     metrics_long.csv  model, seed, set, metric, value (one row per run x set x metric)
     summary.csv       model, set, metric, n_seeds, mean, sd (sample sd, ddof = 1), min, max, seeds
     summary_<set>.tex one LaTeX tabular per set (booktabs; rows = models, cells = mean $\\pm$ sd), for \\input in a
@@ -59,6 +64,9 @@ METRIC_LABELS = {"roc_auc": "ROC-AUC", "pr_auc": "PR-AUC", "pr_auc_random": "PR-
                  "specificity": "Specificity", "fpr": "FPR", "precision": "Precision", "f1": "F$_1$",
                  "f2": "F$_2$", "acc": "Accuracy (\\%)", "threshold": "Threshold", "best_epoch": "Best epoch"}
 TEX_METRICS = ("roc_auc", "pr_auc", "recall", "specificity", "fpr", "precision", "f1")
+# Depend on the decision threshold (replaced or dropped by --threshold_rule); the AUCs and the prevalence do not.
+THRESHOLDED_METRICS = ("threshold", "recall", "specificity", "fpr", "precision", "npv", "f1", "f2", "acc",
+                       "confusion_matrix")
 MODEL_ORDER = ("lensnet", "deeplens", "efficientnet", "teglie", "gravit")
 MODEL_LABELS = {"lensnet": "LensNet", "deeplens": "CMU DeepLens", "efficientnet": "EfficientNet-B0",
                 "teglie": "TEGLIE", "gravit": "GraViT"}
@@ -75,6 +83,10 @@ def parse_arguments(argv=None):
     p.add_argument("--tex_metrics", nargs="+", choices=METRICS, default=list(TEX_METRICS),
                    help="Columns of the LaTeX tables")
     p.add_argument("--decimals", type=int, default=3, help="Decimals in the printed and LaTeX tables")
+    p.add_argument("--threshold_rule",
+                   help="Take the thresholded metrics at this rule's validation threshold instead of the applied one, "
+                        "e.g. max_f2_on_validation or recall_ge_0.90_on_validation (the names in "
+                        "`threshold_alternatives`; decision D3). F2 and accuracy are not stored for the alternatives")
     return p.parse_args(argv)
 
 
@@ -120,8 +132,10 @@ def with_derived(m):
     return m
 
 
-def read_run(run_dir):
-    """(run info, {set: metrics block}) of one run directory, or None if it holds nothing usable."""
+def read_run(run_dir, threshold_rule=None):
+    """(run info, {set: metrics block}) of one run directory, or None if it holds nothing usable.
+
+    threshold_rule: take the thresholded metrics at that rule's stored validation threshold (None: the applied one)."""
     system = read_json(run_dir / "system_info.json") if (run_dir / "system_info.json").exists() else {}
     test = read_json(run_dir / "test_results.json") if (run_dir / "test_results.json").exists() else None
     real = read_json(run_dir / "real_results.json") if (run_dir / "real_results.json").exists() else None
@@ -157,30 +171,64 @@ def read_run(run_dir):
         else:
             blocks[SIM_TEST_SETS[train_data]] = {**with_derived(test["test"]), "best_epoch": test.get("best_epoch")}
     if real is not None:
-        blocks["real"] = with_derived(real["overall"])
-        for tier, m in real.get("per_tier", {}).items():
-            blocks[f"real_{tier}"] = with_derived(m)
-        held = real.get("held_out_region")
-        if held:
-            blocks["real_heldout"] = with_derived(held["overall"])
-            if "confident" in held.get("per_tier", {}):
-                blocks["real_heldout_confident"] = with_derived(held["per_tier"]["confident"])
+        blocks.update({k: with_derived(m) for k, m in real_set_blocks(real).items()})
+
+    # The rule of the applied threshold; runs from before decision D3 used max F2 (pipelines/load.py does the same).
+    applied_rule = (test or {}).get("threshold_rule") or (real or {}).get("threshold_rule") or \
+        system.get("threshold_rule") or ("max_f2_on_validation" if test is not None or real is not None else None)
+    if threshold_rule and threshold_rule != applied_rule:
+        blocks = at_alternative_threshold(run_dir, blocks, test, real, threshold_rule)
     info = {"run_dir": str(run_dir), "model": model, "seed": int(seed),
             "split_seed": (test or {}).get("split_seed", system.get("split_seed", arguments.get("split_seed"))),
             "train_data": train_data,
             "recipe": (test or {}).get("recipe", system.get("recipe")),
+            "applied_threshold_rule": applied_rule, "threshold_rule": threshold_rule or applied_rule,
             "has_test_results": test is not None, "has_real_results": real is not None}
     return info, blocks
+
+
+def real_set_blocks(r):
+    """{set: metrics block} of the real sets in a real_results.json, or in one of its at_threshold_alternatives."""
+    blocks = {"real": r["overall"]}
+    for tier, m in r.get("per_tier", {}).items():
+        blocks[f"real_{tier}"] = m
+    held = r.get("held_out_region")
+    if held:
+        blocks["real_heldout"] = held["overall"]
+        if "confident" in held.get("per_tier", {}):
+            blocks["real_heldout_confident"] = held["per_tier"]["confident"]
+    return blocks
+
+
+def at_alternative_threshold(run_dir, blocks, test, real, rule):
+    """`blocks` with the thresholded metrics taken at the run's `rule` threshold (test_results.json and
+    real_results.json `at_threshold_alternatives`). The threshold-free metrics (ROC-AUC, PR-AUC) do not change. A set
+    without that rule loses its thresholded metrics, so they are never mixed with the applied rule's."""
+    alternatives = {}
+    if test is not None and rule in test.get("at_threshold_alternatives", {}):
+        alternatives.update({s: test["at_threshold_alternatives"][rule]["test"] for s in SIM_TEST_SETS.values()})
+    if real is not None and rule in real.get("at_threshold_alternatives", {}):
+        alternatives.update(real_set_blocks(real["at_threshold_alternatives"][rule]))
+    out = {}
+    for set_name, block in blocks.items():
+        out[set_name] = {k: v for k, v in block.items() if k not in THRESHOLDED_METRICS}
+        if set_name in alternatives:
+            out[set_name].update(with_derived({k: v for k, v in alternatives[set_name].items()
+                                               if k in THRESHOLDED_METRICS}))
+        else:
+            logger.warning(f"{run_dir}: no {rule} threshold stored for {set_name} (a run from before decision D3?); "
+                           f"only its threshold-free metrics are used")
+    return out
 
 
 def model_sort_key(model):
     return (MODEL_ORDER.index(model) if model in MODEL_ORDER else len(MODEL_ORDER), model)
 
 
-def collect(run_dirs, models=None, sets=SETS):
+def collect(run_dirs, models=None, sets=SETS, threshold_rule=None):
     runs, rows = [], []
     for run_dir in run_dirs:
-        read = read_run(run_dir)
+        read = read_run(run_dir, threshold_rule)
         if read is None:
             continue
         info, blocks = read
@@ -209,6 +257,10 @@ def check_runs(runs):
     modes = runs["train_data"].dropna().unique()
     if len(modes) > 1:
         logger.warning(f"The runs were trained on different data {sorted(modes)}; aggregate one --train_data at a time")
+    rules = runs["threshold_rule"].dropna().unique()
+    if len(rules) > 1:
+        logger.warning(f"The runs' thresholds come from different rules {sorted(rules)}; the thresholded metrics are "
+                       f"not comparable. Pass --threshold_rule to use one rule for every run")
     for _, r in runs[runs["train_data"].notna()].iterrows():
         if r["train_data"] == "mirage":
             logger.warning(f"{r['run_dir']}: trained on MIRAGE (real host galaxies of the training regions); only "
@@ -256,11 +308,13 @@ def print_summary(summary, decimals):
         print(out.to_string())
 
 
-def tex_table(summary_set, set_name, metrics, decimals):
+def tex_table(summary_set, set_name, metrics, decimals, threshold_rules=()):
     s = summary_set.set_index(["model", "metric"])
     models = sorted(summary_set["model"].unique(), key=model_sort_key)
     n_seeds = summary_set.groupby("model")["n_seeds"].max()
     lines = [f"% {SET_LABELS[set_name]}: mean $\\pm$ sample sd over seeds (scripts/aggregate_runs.py)"]
+    if len(threshold_rules):
+        lines.append(f"% Thresholded metrics at the validation threshold of: {', '.join(sorted(threshold_rules))}")
     prevalence = summary_set[summary_set["metric"] == "pr_auc_random"]["mean"]
     if len(prevalence):
         lines.append(f"% Prevalence (lens fraction) = PR-AUC of a random classifier: {prevalence.iloc[0]:.4f}")
@@ -289,7 +343,7 @@ def main(argv=None):
         logger.error(f"No test_results.json or real_results.json under {' '.join(args.runs)}")
         return 1
 
-    runs, long = collect(run_dirs, args.models, args.sets)
+    runs, long = collect(run_dirs, args.models, args.sets, args.threshold_rule)
     if runs.empty or long.empty:
         logger.error("No usable runs found" + (f" for models {args.models}" if args.models else ""))
         return 1
@@ -310,7 +364,8 @@ def main(argv=None):
     tex_files = []
     for set_name, s in summary.groupby("set", sort=False):
         path = output_dir / f"summary_{set_name}.tex"
-        path.write_text(tex_table(s, set_name, args.tex_metrics, args.decimals))
+        path.write_text(tex_table(s, set_name, args.tex_metrics, args.decimals,
+                                  runs["threshold_rule"].dropna().unique()))
         tex_files.append(path.name)
 
     print_summary(summary, args.decimals)

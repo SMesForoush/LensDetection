@@ -268,8 +268,20 @@ given on the command line always win. `system_info.json` and `test_results.json`
 `data_quality_report.json` (dropped corrupted files), `finetune.log`, and the test-set curve points `roc_curve.csv`
 (`fpr`, `tpr`, `threshold`) and `pr_curve.csv` (`recall`, `precision`, `threshold`), for overlaying seeds. LensNet
 writes the same files.
-The decision threshold is tuned for F2 on the validation set and then applied to the test set. It is also stored in
-`best_model.pth` (keys `threshold` and `threshold_rule`), by `train.py` too.
+**Decision threshold** (decision D3). The threshold is chosen on the validation split only and then applied to the
+test split and, frozen, to the real images. `--threshold_rule` sets how:
+
+| `--threshold_rule` | Threshold | Stored name |
+|---|---|---|
+| `recall_target` (default) | the highest threshold whose validation recall is at least `--target_recall` (default 0.90): with the validation lens scores sorted from high to low, the k-th score, k = ceil(0.90 × lenses) | `recall_ge_0.90_on_validation` |
+| `max_f2` | the threshold in 0.05, 0.06, ..., 0.95 with the highest validation F2 (the rule before D3, used by the E19 runs) | `max_f2_on_validation` |
+
+Recall and FPR do not depend on the lens prevalence, so a recall-target threshold keeps its meaning on the real set
+(5.5 % lenses); F2 includes precision, which does depend on it. Every run computes both thresholds. `best_model.pth`
+stores the applied one as `threshold` and `threshold_rule` and both as `threshold_alternatives`
+(`{name: threshold}`), by `train.py` too. `test_results.json` has the same keys, plus `at_threshold_alternatives`: per
+rule, recall, specificity, FPR, precision, F1 and the confusion matrix on the validation and test splits. The rule is
+also in `system_info.json` (`threshold_rule`, and `arguments`).
 
 Every metrics block in `test_results.json` has `fpr` and `prevalence` (lens fraction) next to recall, specificity,
 precision, F1/F2, ROC-AUC and PR-AUC. The `test` block also has `ci95`: 95 % percentile intervals for recall,
@@ -308,7 +320,11 @@ threshold plus ROC-AUC and PR-AUC for: `overall`; `per_source` (recall of `real_
 lenses + all non-lenses, `calibration` = calibration lenses + all non-lenses). Next to every PR-AUC are `prevalence`
 (lens fraction) and `pr_auc_random`, the PR-AUC of a random classifier, which equals the prevalence. `overall` and each
 `per_tier` block also have `ci95`, the same stratified bootstrap intervals as in `test_results.json`. The curve points
-over all real images go to `real_roc_curve.csv` and `real_pr_curve.csv`.
+over all real images go to `real_roc_curve.csv` and `real_pr_curve.csv`. These blocks use the applied threshold.
+`threshold_alternatives` copies the thresholds of both rules from the checkpoint, and `at_threshold_alternatives` gives,
+per rule, recall, specificity, FPR, precision, F1 and the confusion matrix of `overall`, `per_source`, `per_tier` and
+`held_out_region` at that rule's threshold, so the thesis can report both rules without retraining. Checkpoints from
+before D3 (E19) have only their max-F2 threshold, so both keys hold that one alone.
 
 ### Several seeds per model, and mean ± sd
 
@@ -332,8 +348,10 @@ writes, to `--output_dir` (default `<folder>/aggregate`): `metrics_long.csv` (mo
 / `prism_test` (only runs trained with `--train_data mirage` / `prism`), `real` (all real images), `real_confident`
 and `real_calibration` (the two lens tiers, each with all non-lenses), and `real_heldout` / `real_heldout_confident`
 (the test region's real images, from `held_out_region`). It prints the same table and warns about runs that cannot be
-averaged together (a repeated (model, seed), different split seeds or training data) and about real sets that are not
-fully external.
+averaged together (a repeated (model, seed), different split seeds, training data or threshold rules) and about real
+sets that are not fully external. The thresholded metrics are at each run's applied threshold;
+`--threshold_rule max_f2_on_validation` (or another stored name) takes them at that rule's threshold instead, from
+`at_threshold_alternatives` (no F2 or accuracy there). `runs.csv` and the `.tex` header name the rule.
 
 ### Error analysis of the real-data errors
 

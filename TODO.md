@@ -7,8 +7,9 @@ change, which files to touch, what it depends on and how to check it is done.
 **Working on an item:** set its `Status` to `in progress (<branch>)` when you start, and to `done (<PR link>)` when the
 PR is open. If you find the item's description no longer matches the code, fix the description here in the same PR.
 
-Last updated 2026-11-28 (supervisor meeting: the final experiments move to CSC Roihu, see "Where runs happen" and
-"Roihu phase").
+Last updated 2026-12-06: MIRAGE is the default training data since #25 (D1), the D3 threshold rule is implemented
+(recall ≥ 0.90 on validation, both thresholds stored), and the remaining Roihu window is 6–11 December (timeline at the
+end). The final experiments run on CSC Roihu, see "Where runs happen" and "Roihu phase".
 
 ---
 
@@ -16,20 +17,27 @@ Last updated 2026-11-28 (supervisor meeting: the final experiments move to CSC R
 
 ### The thesis design (what the code must end up doing)
 
-1. **Train only on PRISM simulations, from random initialisation.** Use no pretrained weights in the main experiment.
+1. **Train only on simulations, from random initialisation.** Use no pretrained weights in the main experiment. Since
+   #25 (2026-12-06) the default simulation is **MIRAGE** (real DR1 host galaxies with an injected, simulated lensed
+   arc); **PRISM** (fully simulated scenes) is kept as a comparison (`--train_data prism`). Which of the two is the
+   main result is still to be confirmed with the supervisors (D1).
 2. **Fix all model selection on synthetic data.** Early stopping, checkpoint choice and the decision threshold use only
-   the PRISM validation split.
+   the validation split of the training simulation (MIRAGE: sky region 4; PRISM: its 15 % validation split).
 3. **Use the real COSMOS-Web set only for external evaluation**, once, with the frozen model and frozen threshold.
-   No real image may influence training, checkpoint selection or the threshold.
+   No real image label may influence training, checkpoint selection or the threshold. MIRAGE hosts are real DR1 pool
+   galaxies of the training regions (some are look-alikes of the evaluation set), so for a MIRAGE model only the real
+   images of the test region (region 0, `held_out_region`) are fully external; for a PRISM model every real image is.
 4. **Compare three architectures:** a simple CNN baseline (LensNet), CMU DeepLens (ResNet) and EfficientNet-B0.
    TEGLIE is optional. GraViT is excluded.
 5. **Train each architecture with 3–5 seeds** and report mean ± sd, plus bootstrap 95 % intervals over test images.
 6. **Do a structured error analysis** of false positives and false negatives on the real set.
 
-**What the code does today:** it trains, validates and tests on PRISM only by default (`--train_data prism`, C6), and
-feeds every model the same input (`--input_preset thesis`, C9). DeepLens and TEGLIE train from random initialisation
-unless `--weights` is given (C11), and every from-scratch run uses one training recipe (C13). `--train_data real|both`
-keeps the old real-data split by sky region. Most items below exist to close the remaining gap.
+**What the code does today:** it trains, validates and tests on MIRAGE only by default (`--train_data mirage`, split by
+sky region, #25); `--train_data prism` trains on PRISM only (C6), and `real`, `real+mirage` and `both` keep the
+real-data split by sky region. Every model gets the same input (`--input_preset thesis`, C9). DeepLens and TEGLIE
+train from random initialisation unless `--weights` is given (C11), and every from-scratch run uses one training recipe
+(C13). The decision threshold is the highest one with validation recall ≥ 0.90 (D3, `--threshold_rule recall_target`);
+the max-F2 threshold is stored next to it.
 
 ### Where runs happen
 
@@ -43,35 +51,39 @@ So the **final results come from Roihu** (1× GH200 per job, Slurm). The laptop 
 smoke tests and quick checks only. The E18–E21 laptop runs stay as a pilot of the pipeline; do not mix laptop and Roihu
 runs in one results table (MPS float32 vs CUDA mixed precision). The Roihu work is the "Roihu phase" section below.
 
-The data paths default to the laptop (`datasets/sources.py`: `PRISM_DIR`, `COSMOS_ROOT`, `REAL_LENS_DIR`), anchored at
-`~/aalto/thesis`, so laptop runs need no path arguments, also from a git worktree. On Roihu, pass the paths explicitly:
-`ROIHU_PRISM_DIR` and `ROIHU_COSMOS_ROOT` (`slurm/finetune.sh` already does).
+The data paths default to the laptop (`datasets/sources.py`: `MIRAGE_DIR`, `PRISM_DIR`, `COSMOS_ROOT`,
+`REAL_LENS_DIR`), anchored at `~/aalto/thesis`, so laptop runs need no path arguments, also from a git worktree. On
+Roihu, `slurm/roihu_env.sh` sets them through the `LENSDET_*` variables (`LENSDET_MIRAGE_DIR`,
+`LENSDET_PRISM_LENS_DIR` + `LENSDET_PRISM_NONLENS_DIR`, `LENSDET_COSMOS_ROOT`). **The MIRAGE images exist only on
+Roihu** (built there by `scripts/build_mirage_images.py`); the laptop has no MIRAGE copy, so laptop smoke tests use
+`--train_data prism`.
 
 ### Data
 
 | Set | Content | Where |
 |---|---|---|
+| MIRAGE (synthetic, default since #25) | The collaborators' simulation (`mock-lens-modeling/datasets/README.md`): a real DR1 host galaxy, unchanged, plus a background galaxy lensed by an SIE + shear centred on it. Sources `mirage_lens` (host + lensed arc, label 1), `mirage_companion` (same host + same source unlensed, label 0), `mirage_host` (bare host, label 0). Each example has its host's sky region, so it is split by region like the real data (train 1–3, val 4, test 0; 13″ buffer). Host NaN pixels are kept and inpainted like a real cutout. Counts per split not yet recorded (`slurm/setup_roihu.sh` prints the index size). | **Roihu only.** Built once by `scripts/build_mirage_images.py --out "$LENSDET_MIRAGE_DIR"` from `mock-lens-modeling/datasets/mirage_v1_1/training_rows.csv`; `LENSDET_MIRAGE_DIR` = `/scratch/ituomine/COSMOS-WEB-LENS/lensdet_mirage/mirage_v1_1` (`mirage_index.csv` + images; ready-made v1.1 images are symlinked). The laptop default `~/aalto/thesis/mirage/mirage_v1_1` does not exist. |
 | PRISM (synthetic) | 2,000 lenses = 80 base systems (`base_lens_id`) × 25 variations; 2,000 non-lenses (688 `central_galaxy`, 698 `galaxy_pair`, 614 `galaxy_group`). Shape (4, 300, 300) float32, MJy/sr, 0.03″/px, bands F115W, F150W, F277W, F444W = channels 0–3. Einstein radius 0.30–2.11″, median 0.53″. | Laptop: `/Users/sahel-smartly/aalto/thesis/prism/out/prism` (`npy/` + `cosmos_lens_training_catalog.csv` + `cosmos_nonlens_training_catalog.csv`); the `--prism_dir` default, for smoke tests. |
 | PRISM on Roihu (final runs) | `.npz` files, lenses and non-lenses in separate folders; the non-lenses are 400 px (centre-cropped to 300). Counts, array names and catalogs not yet checked (run `slurm/setup_roihu.sh`). | `--prism_lens_dir /scratch/ituomine/COSMOS-WEB-LENS/prism_jwst_cosmosweb_v5/unified_npz`, `--prism_nonlens_dir /scratch/ituomine/COSMOS-WEB-LENS/prism_jwst_nonlens_8k_400px/unified_npz` (set by `slurm/roihu_env.sh`) |
 | Real (COSMOS-Web DR1) | 277 lenses (`real_lens_confident` 78: COWLS M25 + S07–S12; `real_lens_calibration` 199: S03–S06) and 4,754 non-lenses (`lookalike` 2,608 hard negatives; `real_nonlens` 2,146 hand-checked). Same format as PRISM. | `datasets/cosmos_real_manifest.csv` (paths relative to `--cosmos_root`). Laptop (the defaults): `--cosmos_root cosmos_data` (look-alikes, non-lenses), `--real_lens_dir mock-lens-modeling/real_cowls_lenses` (lenses). (Roihu, not used: `--cosmos_root /scratch/ituomine/COSMOS-WEB-LENS/mock-lens-modeling`) |
 
 The current real-data split by sky region (`--val_region 4 --test_region 0`) gives train 3,073 images (168 lenses),
-val 973 (56), test 940 (48), with 45 dropped.
+val 973 (56), test 940 (48), with 45 dropped. The test region's 940 real images (48 lenses) are the `held_out_region`
+set of `real_results.json`, the only fully external real set for a MIRAGE model.
 
 ### Code map
 
 | File | Role |
 |---|---|
-
-| `datasets/sources.py` | Collects samples (`collect_from_args`) and splits them (`split_samples`). `--train_data prism` (default) \| `real` \| `both` picks the sources. PRISM is split 70/15/15, grouped by `base_lens_id`, under `--split_seed` (done in #7); real data by region. `all_real_samples(args)` returns every real image, unsplit, for C8. Both return `(samples, quality_report)`: corrupted files are dropped first (C14). |
+| `datasets/sources.py` | Collects samples (`collect_from_args`) and splits them (`split_samples`). `--train_data mirage` (default) \| `prism` \| `real` \| `real+mirage` \| `both` picks the sources. MIRAGE and real data are split by sky region; PRISM 70/15/15, grouped by `base_lens_id` (on Roihu `tng_lens.halo_id`), under `--split_seed` (done in #7). `all_real_samples(args)` returns every real image, unsplit, for C8. Both return `(samples, quality_report)`: corrupted files are dropped first (C14). |
+| `scripts/build_mirage_images.py` | Builds the MIRAGE images once (on Roihu) in the pipelines' layout: one `.npy` per example plus `mirage_index.csv` (label, sky region, `near_regions`), from `mock-lens-modeling/datasets/<dataset>/training_rows.csv`; `--limit N` for a smoke subset (#25). |
 | `datasets/quality.py` | Finds corrupted files (unreadable, wrong shape, > 50 % NaN/inf, all zero) before training, cached per data directory in `file_qc.json` (C14). |
-| `pipelines/evaluate_real.py` | C8: scores all real images with a checkpoint at its frozen validation threshold and writes `real_predictions.csv` + `real_results.json` (with bootstrap `ci95`, C15) + `real_{roc,pr}_curve.csv`. |
-| `scripts/run_seeds.sh`, `scripts/aggregate_runs.py` | C16: train models × seeds into `results/<model>/seed_<s>/` (resumable), then mean ± sd per model and set as CSV and LaTeX `tabular`. |
+| `pipelines/evaluate_real.py` | C8: scores all real images with a checkpoint at its frozen validation threshold and writes `real_predictions.csv` + `real_results.json` (with bootstrap `ci95`, C15) + `real_{roc,pr}_curve.csv`. For runs trained on MIRAGE or real data it adds `held_out_region`: the same blocks over the real images of the run's `--test_region` only (#25). It also reports compact metrics at every stored threshold rule (`at_threshold_alternatives`, D3). |
+| `scripts/run_seeds.sh`, `scripts/aggregate_runs.py` | C16: train models × seeds into `results/<model>/seed_<s>/` (resumable), then mean ± sd per model and set as CSV and LaTeX `tabular`. Sets: `mirage_test`, `prism_test`, `real`, `real_confident`, `real_calibration`, `real_heldout`, `real_heldout_confident` (the last two from `held_out_region`). `--threshold_rule <name>` aggregates at another stored threshold (D3). |
 | `scripts/error_analysis.py` | C17: picks the median-ROC-AUC seed per architecture, samples its real-data FP/FN, renders a blind gallery and writes an empty coding sheet plus the cross-model overlap table. |
 | `datasets/base.py` | `LensDatasetMemoryEfficient`: loads `.npy`, pads or crops to 4×300×300, inpaints NaN/inf, clips at ±10× the 99.9th percentile of \|x\|. |
-
 | `datasets/transforms.py` | `ModelInputTransform`: band selection → resize → intensity scaling (`unit_asinh`, `unit_linear`, `teglie`, `zscale`, `none`) → optional ImageNet norm → optional D4 augmentation. `ModelInputTransform.thesis_default()` is the shared D4 input (`--input_preset thesis`, default; C9). |
-| `pipelines/common.py` | Shared runner `run_finetuning`, plus `binary_metrics` (with FPR and prevalence), `bootstrap_ci` and `save_curves` (C15), `best_f2_threshold`, `save_predictions` and `build_arg_parser`, whose defaults are the thesis training recipe (C13); `parse_args_with_recipe` switches pretrained runs to `FINETUNE_RECIPE`. |
+| `pipelines/common.py` | Shared runner `run_finetuning`, plus `binary_metrics` (with FPR and prevalence), `bootstrap_ci` and `save_curves` (C15), the threshold rules (`validation_thresholds`: `recall_target_threshold`, `best_f2_threshold`; D3), `save_predictions` and `build_arg_parser`, whose defaults are the thesis training recipe (C13); `parse_args_with_recipe` switches pretrained runs to `FINETUNE_RECIPE`. |
 | `pipelines/lensnet.py`, `deeplens.py`, `teglie.py`, `gravit.py`, `efficientnet.py` | One script per model, built on `run_finetuning`. LensNet (C10) and EfficientNet-B0 (C12) train from scratch with the D4 input. DeepLens and TEGLIE train from scratch without `--weights` (C11); GraViT always loads its weights. |
 | `pipelines/load.py` | Rebuilds a saved model (pipelines or `train.py` LensNet) and its transform from `best_model.pth`; `frozen_threshold` reads its validation threshold. |
 | `train.py` | **Legacy** LensNet loop that does not use `run_finetuning` (kept to reproduce the pilot runs). Use `pipelines/lensnet.py`. |
@@ -85,7 +97,9 @@ val 973 (56), test 940 (48), with 45 dropped.
 
 - On the laptop, use the repo venv: `.venv/bin/python` (Apple MPS with `--gpu`, Python 3.14, PyTorch 2.15). On
   Roihu, use the `python-pytorch` module through `slurm/finetune.sh` (R26).
-- For smoke tests, use the local PRISM copy with `--max_samples_per_class 100 --epochs 2`.
+- For smoke tests on the laptop, use the local PRISM copy with `--train_data prism --max_samples_per_class 100
+  --epochs 2` (the default, MIRAGE, is only on Roihu; there, `scripts/build_mirage_images.py --limit N` makes a small
+  subset).
 - **Never use test labels for any choice** (threshold, checkpoint, hyperparameter), and never use real-data labels for
   anything except the final evaluation.
 - Keep `--split_seed` fixed (default 42) across all final runs. Only `--seed` varies between repetitions.
@@ -103,22 +117,29 @@ Decisions D1–D5 (supervisor) ──► C6 PRISM-only mode ──► C8 real-da
 C14, C15, C16, C17 can be done in parallel at any time.
 
 Roihu phase:
-D3 threshold rule ─┐
-R26 Roihu setup ───┴──► E27 final PRISM-only matrix ──► E28, E30–E32 extra experiments ──► W33 figures ──► W34 thesis
-R29 config-aware real evaluation ──► E29 training-data configurations ─┘
+D3 threshold rule (implemented) ─┐
+MIRAGE data (#25, build on Roihu) ┤
+R26 Roihu setup ─────────────────┴──► E27 MIRAGE matrix + PRISM comparison ──► E28, E30–E32 ──► W33 figures ──► W34
+R29 config-aware real evaluation (mostly done in #25) ──► E29 training-data configurations ─┘
 ```
 
 ---
 
 ## Decisions (confirm with supervisor before coding the parts they affect)
 
-### D1. Train on PRISM only; use real data only for evaluation
-- **Status:** Done
-- **Affects:** C6, C8, C13, E19, W22, W24
+### D1. Train on simulations only; use real data only for evaluation
+- **Status:** Done for "simulations only". **Open:** which simulation is the main result (MIRAGE or PRISM).
+- **Affects:** C6, C8, C13, E19, E27, W22, W24
 - **Question:** Confirm that the final experiment trains and validates only on PRISM and evaluates once on all real
   cutouts. The thesis RQs (`introduction.tex`, RQ1–RQ4) already assume this; the code currently does the opposite.
 - **Default if no answer:** yes. Everything below assumes it.
-- **Decision:** Will do the final experiments only on PRISM. keep the rest of experiments as just side experiments. 
+- **Decision:** Will do the final experiments only on PRISM. keep the rest of experiments as just side experiments.
+- **Update (2026-12-06, #25):** the default training data is now **MIRAGE** (`--train_data mirage`: real DR1 hosts +
+  injected simulated arcs, split by sky region), and PRISM (`--train_data prism`) is kept as a comparison. For a MIRAGE
+  model only the real images of the test region are fully external (`held_out_region`), because its hosts are real
+  pool galaxies of the training regions. **To do:** confirm with the supervisors which one is the main result (and so
+  which real set is the headline: `real_heldout` for MIRAGE, `real` for PRISM). E27 runs both, so the runs do not wait
+  for the answer, but W34 does.
 
 ### D2. What the baseline is
 - **Status:** Done
@@ -130,12 +151,27 @@ R29 config-aware real evaluation ──► E29 training-data configurations ─�
 
 
 ### D3. Threshold objective
-- **Status:** open
+- **Status:** implemented with the default (recall ≥ 0.90), both thresholds stored; **pending supervisor
+  confirmation**. Branch `claude/d3-threshold-rule`.
 - **Affects:** C6 (threshold function), C8
-- **Question:** The proposed rule is **the highest threshold whose recall on PRISM validation is ≥ 0.90**. Recall and
-  FPR do not depend on class prevalence, so this choice carries over to the imbalanced real set. Maximising F2, which the
-  code does today, does not carry over, because precision depends on prevalence.
+- **Question:** The proposed rule is **the highest threshold whose recall on the validation split is ≥ 0.90**. Recall
+  and FPR do not depend on class prevalence, so this choice carries over to the imbalanced real set. Maximising F2,
+  which the code did until now (E19), does not carry over, because precision depends on prevalence.
 - **Default:** recall ≥ 0.90. Decide before any real-data result exists.
+- **Implemented:** `--threshold_rule {recall_target,max_f2}` (default `recall_target`) and `--target_recall` (default
+  0.90) in `build_arg_parser` and `train.py`, so the rule is part of the recorded arguments. The recall threshold is
+  exact, not on a grid: with the validation lens scores sorted from high to low, it is the k-th score,
+  k = ceil(0.90 × lenses) (`pipelines/common.py::recall_target_threshold`). Every run computes both rules on the
+  validation split (`validation_thresholds`) and stores `threshold`, `threshold_rule` (e.g.
+  `recall_ge_0.90_on_validation`) and `threshold_alternatives` (`{max_f2_on_validation: t, recall_ge_0.90_on_validation:
+  t}`) in `best_model.pth` and `test_results.json`; `test_results.json` adds `at_threshold_alternatives` (recall,
+  specificity, FPR, precision, F1 on validation and test per rule). `evaluate_real` reports the same compact metrics at
+  every stored threshold (`at_threshold_alternatives` in `real_results.json`, also for `held_out_region`), and
+  `scripts/aggregate_runs.py --threshold_rule max_f2_on_validation` aggregates at the other one, so the thesis can show
+  both without retraining. E19 checkpoints (max F2, no alternatives) still evaluate unchanged.
+- **If the supervisors choose max F2 instead:** submit with `-- --threshold_rule max_f2`, or keep the runs and report
+  the stored max-F2 numbers. A different recall target needs no retraining either, only a re-scoring of the saved
+  `validation_predictions.csv` (not scripted).
 
 ### D4. One input size and one intensity normalisation for all models
 - **Status:** Done
@@ -184,7 +220,7 @@ R29 config-aware real evaluation ──► E29 training-data configurations ─�
   real images. `system_info.json` shows the mode. Real-data runs still work with `--train_data real`.
 
 ### C7. No test-set threshold tuning
-- **Status:** done in #7 (`train.py` now uses `best_f2_threshold` on validation).
+- **Status:** done in #7 (`train.py` now uses `best_f2_threshold` on validation); follow-up done (D3 rule).
 - **Follow-up:** once D3 is decided, replace `best_f2_threshold` with the agreed rule, for example
   `threshold_for_recall(y_val, s_val, target=0.90)` in `pipelines/common.py`. Use it in both `run_finetuning` and
   `train.py`, and save the threshold **inside `best_model.pth`** (key `threshold`) as well as in `test_results.json`,
@@ -192,12 +228,16 @@ R29 config-aware real evaluation ──► E29 training-data configurations ─�
 - **Done when:** the follow-up is merged and a run's checkpoint contains `threshold` and `threshold_rule`.
 - **Partly done in C8:** checkpoints already store `threshold` and `threshold_rule` (`THRESHOLD_RULE` in
   `pipelines/common.py`). What is left is the D3 rule itself: swap `best_f2_threshold` and `THRESHOLD_RULE` together.
+- **Follow-up done** (branch `claude/d3-threshold-rule`, see D3): `validation_thresholds` replaces the single rule in
+  `run_finetuning` and `train.py`; `THRESHOLD_RULE` is gone. A 2-epoch PRISM smoke run stored `threshold`,
+  `threshold_rule = recall_ge_0.90_on_validation` and both `threshold_alternatives` in `best_model.pth`.
 
 ### C8. Real-data evaluation script
 - **Status:** done ([SMesForoush/LensDetection#11](https://github.com/SMesForoush/LensDetection/pull/11)). `pipelines/evaluate_real.py`. `run_finetuning` and
   `train.py` now save the validation threshold in `best_model.pth` (`threshold`, `threshold_rule` =
   `max_f2_on_validation`, a constant in `pipelines/common.py`), so C8 no longer waits for the C7 follow-up. Only the
-  rule itself still changes with D3. `train.py` checkpoints also carry `model_name`/`model_config`/`transform`, and
+  rule itself still changes with D3 (now done: the default is `recall_ge_0.90_on_validation`, and the script also
+  reports the stored max-F2 threshold). `train.py` checkpoints also carry `model_name`/`model_config`/`transform`, and
   `load.py` rebuilds older LensNet checkpoints from their `args`, so C8 does not wait for C10 either. Older runs fall back
   to the threshold in their `test_results.json` (only if chosen on validation, and only for the same epoch).
   Smoke-tested on 2-epoch LensNet and DeepLens PRISM runs: 5,031 images scored (277 + 4,754).
@@ -519,8 +559,8 @@ R29 config-aware real evaluation ──► E29 training-data configurations ─�
 
 ## Roihu phase (agreed with the supervisors, about 2026-11-27)
 
-Goal: as many well-defined experiments as the two-week window allows (until roughly **2026-12-11**), then update the
-thesis and submit. Every final number comes from Roihu. Items are in priority order: if time runs out, drop from the
+Goal: as many well-defined experiments as the remaining window allows (runs until about **2026-12-11**), then update
+the thesis and submit. Every final number comes from Roihu. Items are in priority order: if time runs out, drop from the
 bottom. Each experiment uses `scripts/run_seeds.sh` (or its Slurm array mode, R26) with its own `--results`
 directory, so the aggregator never mixes experiments.
 
@@ -548,6 +588,18 @@ per epoch, LensNet about 20 s and EfficientNet-B0 about 31 s.
 - **Where it stands:** nothing has run on Roihu since the pilot. SSH from this laptop to Roihu is not set up yet (no
   `Host roihu` entry in `~/.ssh/config`, which `scripts/sync_roihu.sh` needs). A run cut off by the time limit has no
   `test_results.json` and trains again from the start, so `--time` must fit a whole run.
+- **Still open on Roihu (2026-12-06), in this order** (commands in README "Running on Roihu"):
+  1. A `Host roihu` entry in `~/.ssh/config` on the laptop (for `scripts/sync_roihu.sh`), and the project's GPU
+     billing units for the window.
+  2. `git clone` the repo to `/scratch/ituomine/COSMOS-WEB-LENS/LensDetection-git` (the README path).
+  3. `slurm/setup_roihu.sh`: venv with `timm`, import and data checks, PRISM `.npz` arrays and the number of
+     `tng_lens.halo_id` groups, the checksum comparison of the real data.
+  4. Build MIRAGE: `source slurm/roihu_env.sh && python3 scripts/build_mirage_images.py --out "$LENSDET_MIRAGE_DIR"`,
+     then note the counts per kind and per split here (Data table).
+  5. Smoke job: the three architectures, 2 epochs, 100 per class, on MIRAGE (default) and once with
+     `TRAIN_DATA=prism`; check `real_results.json` (with `held_out_region` for MIRAGE) and the aggregator.
+  6. Timing: the epoch times from the smoke job (and one full-data epoch per architecture), noted here, set `--time`
+     for E27 with margin.
 - **Files:** `slurm/finetune.sh`, `slurm/submit.sh`, `slurm/roihu_env.sh`, `slurm/setup_roihu.sh`, `README.md`
 - **To do:**
   1. Access: SSH key registered in MyCSC, a `Host roihu` entry in `~/.ssh/config`, project `ituomine` has GPU
@@ -571,13 +623,19 @@ per epoch, LensNet about 20 s and EfficientNet-B0 about 31 s.
   `real_results.json`, and `scripts/aggregate_runs.py` reads the copied-back directories. The epoch times are noted
   here.
 
-### E27. Final PRISM-only matrix on Roihu
-- **Status:** open
-- **Depends on:** R26, D3 (and the C7 follow-up that implements it)
-- **To do:** LensNet, DeepLens, EfficientNet-B0 × **5 seeds** (D5's original default; the 3-seed limit was a laptop
-  constraint), `--train_data prism`, split seed 42, `--real`. Then aggregate, E20 evaluation and E21 error analysis on
-  these runs (the laptop E19 runs become the pilot).
-- **Done when:** 15 runs with `test_results.json` and `real_results.json`, aggregated.
+### E27. Final matrices on Roihu: MIRAGE, plus a PRISM comparison
+- **Status:** open. D3 is implemented (default recall ≥ 0.90, both thresholds stored), so nothing in the code blocks
+  the submission once R26 is done; merge the D3 branch first, because the threshold is frozen in each checkpoint.
+- **Depends on:** R26, D3 (implemented, pending supervisor confirmation), the MIRAGE build (R26 step 4)
+- **To do:** two matrices, each LensNet, DeepLens, EfficientNet-B0 × **5 seeds** (D5's original default; the 3-seed
+  limit was a laptop constraint), split seed 42, `--real`, each in its own results directory:
+  1. MIRAGE (the default): `MODELS="lensnet deeplens efficientnet" SEEDS="0 1 2 3 4" slurm/submit.sh results/roihu/e27`
+  2. PRISM comparison: `TRAIN_DATA=prism ... slurm/submit.sh results/roihu/e27_prism`
+
+  Then aggregate each directory on its own (MIRAGE: `mirage_test`, `real_heldout`, `real_heldout_confident` are the
+  external sets; PRISM: `prism_test`, `real`, `real_confident`, `real_calibration`), E20 evaluation and E21 error
+  analysis on these runs (the laptop E19 runs become the pilot). D1 decides which matrix is the headline.
+- **Done when:** 2 × 15 runs with `test_results.json` and `real_results.json`, aggregated.
 
 ### E28. Recipe sensitivity (labelled variants of the shared recipe)
 - **Status:** open
@@ -593,17 +651,26 @@ per epoch, LensNet about 20 s and EfficientNet-B0 about 31 s.
 - **To do:** 3 configurations × 3 architectures × 5 seeds (the "27 runs" slide, now with 5 seeds). All scored on the
   same held-out real test images: sky region 0 (940 images, 48 lenses), which no configuration trains or validates on.
   Decide class weighting for the real-data configurations (5.5 % lenses) and, for real + PRISM, whether validation uses
-  PRISM + real or real only.
+  PRISM + real or real only. With MIRAGE as the default (D1), the natural set is `mirage` / `real` / `real+mirage`,
+  all split by sky region and scored on `real_heldout`.
 
 ### R29. Configuration-aware real evaluation and aggregation
-- **Status:** open
+- **Status:** mostly done in #25. Left: steps 3 (for PRISM runs) and 4.
 - **Depends on:** C8, C16
 - **To do** (from the hidden "What is left to complete" slide):
-  1. `pipelines/evaluate_real.py`: score a run on the real test region only (`--real_subset test_region`), so a
-     real-trained model is never scored on its own training images.
-  2. `scripts/aggregate_runs.py`: a configuration column (`train_data`) and the set `real_test_region`.
-  3. Re-score the E27 PRISM-only runs on region 0 from their saved `real_predictions.csv` (no retraining).
-  4. 2-epoch smoke tests of each model with `--train_data real` and `--train_data both`.
+  1. ~~`pipelines/evaluate_real.py`: score a run on the real test region only (`--real_subset test_region`), so a
+     real-trained model is never scored on its own training images.~~ Done differently in #25: no option; for runs
+     trained with MIRAGE or real data (`mirage`, `real`, `real+mirage`, `both`) `real_results.json` always gets a
+     `held_out_region` block (the real images of the run's `--test_region`, with `external` false when real data
+     was trained on).
+  2. ~~`scripts/aggregate_runs.py`: a configuration column (`train_data`) and the set `real_test_region`.~~ Done in
+     #25: `train_data` is recorded (`runs.csv`, `test_results.json`, `system_info.json`, `real_results.json`), the
+     aggregator warns when one folder mixes configurations, and the sets are `real_heldout` and
+     `real_heldout_confident`.
+  3. PRISM runs get no `held_out_region` block (PRISM has no sky regions). To compare them with MIRAGE and real-data
+     runs on the same images, re-score their region-0 real images from the saved `real_predictions.csv` (no
+     retraining): either give PRISM runs a `held_out_region` block too, or a small script. Open.
+  4. 2-epoch smoke tests of each model with `--train_data real`, `both` and `real+mirage` (the last on Roihu). Open.
 
 ### E30. Domain gap: matched noise and background
 - **Status:** open
@@ -643,12 +710,14 @@ per epoch, LensNet about 20 s and EfficientNet-B0 about 31 s.
   and versions from their `system_info.json`), add the new experiments and figures, describe the laptop runs at most
   as a pipeline pilot, then the discussion and conclusion.
 
-### Timeline (proposal)
+### Timeline (the remaining window, as of 6 Dec)
+
+The plan from 28 Nov slipped: by 6 Dec the code is ready (MIRAGE #25, D3), but nothing has run on Roihu yet.
 
 | Dates | Work |
 |---|---|
-| 28 Nov – 1 Dec | R26 access, module, data check, script; D3; smoke array job |
-| 1 – 3 Dec | Submit E27; build R29; start E28 |
-| 3 – 8 Dec | E29, E30 (after W23), then E31/E32 if there is time |
-| 8 – 11 Dec | Aggregate, error analysis on the Roihu runs, W33 figures |
-| from 11 Dec | W34 writing, then submission |
+| 6 Dec | Merge D3; R26 steps 1–4 (SSH, clone, `setup_roihu.sh`, build MIRAGE); smoke job; confirm D1 and D3 with the supervisors |
+| 7 Dec | Timing from the smoke job; submit E27 (MIRAGE matrix, then the PRISM comparison) |
+| 7 – 10 Dec | While E27 runs: E28, then E29 / E30 if GPU hours allow; W23 statistics and W33 figure scripts on the laptop |
+| 10 – 11 Dec | Last runs finish; copy back (`scripts/sync_roihu.sh`), aggregate, E21 error analysis on the Roihu runs |
+| from 11 Dec | W33 figures, W34 writing, then submission |

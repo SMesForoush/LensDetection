@@ -8,7 +8,8 @@ The checkpoint stores the architecture config and the exact input transform, so 
 or network access are needed. LensNet checkpoints written by train.py before it stored these are rebuilt from their
 saved arguments (those runs fed LensNet the raw base-dataset cutouts, so their transform is the identity).
 
-`frozen_threshold` returns the decision threshold that the training run chose on its validation set.
+`frozen_threshold` returns the decision threshold that the training run chose on its validation set, and
+`frozen_threshold_alternatives` the thresholds of every rule it computed there (decision D3).
 """
 import json
 import sys
@@ -96,6 +97,15 @@ def frozen_threshold(ckpt, checkpoint_path):
     else:
         raise ValueError(f"{results_path} holds no threshold")
     return float(threshold), results.get("threshold_rule", "max_f2_on_validation"), str(results_path)
+
+
+def frozen_threshold_alternatives(ckpt, threshold, rule):
+    """{rule name: threshold} for every rule the training run computed on its validation set (key
+    `threshold_alternatives`, decision D3). Older checkpoints stored only the applied threshold: {rule: threshold}."""
+    alternatives = ckpt.get("threshold_alternatives")
+    if not alternatives:
+        return {rule: float(threshold)}
+    return {str(name): float(t) for name, t in alternatives.items()}
 
 
 @torch.no_grad()
