@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=lensdet
-#SBATCH --account=ituomine
+#SBATCH --account=project_2022157
 #SBATCH --partition=gpumedium
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
