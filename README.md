@@ -416,7 +416,7 @@ scripts/sync_roihu.sh results/roihu/e27 && .venv/bin/python scripts/aggregate_ru
 
 `submit.sh` takes `sbatch` options before `--` (e.g. `--time`, `--partition`) and training arguments after it, and
 `MAX_PARALLEL=n` limits how many tasks run at once. `DRY_RUN=1` prints the `sbatch` command only. The defaults in
-`slurm/finetune.sh` (account `ituomine`, partition `gpumedium`, 1 node, 1x GH200, 72 CPUs, 4 h) follow CSC's Roihu
+`slurm/finetune.sh` (account `project_2022157`, partition `gpumedium`, 1 node, 1x GH200, 72 CPUs, 4 h) follow CSC's Roihu
 single-GPU example; memory comes with the GPU (212 GiB), so there is no `--mem`. `gpumedium` allows up to 36 h; set
 `--time` from the smoke job's epoch times. For a first quick check, `--partition=gputest --time=0:15:00`.
 
